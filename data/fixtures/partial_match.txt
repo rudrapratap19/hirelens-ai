@@ -1,0 +1,22 @@
+Jordan Ellis
+Python Backend Developer | Austin, TX
+Email: jordan.ellis@example.invalid
+
+SUMMARY
+Backend developer with 2.5 years of experience building internal Python APIs and data tools.
+
+EXPERIENCE
+BrightLedger Internal Tools — Software Engineer (2024 - Present)
+- Built REST endpoints using FastAPI and Flask for internal finance reporting.
+- Wrote PostgreSQL queries and ran local development environments with Docker Compose.
+- Worked on automated data import scripts and bug fixes.
+
+StartLine Studio — Junior Developer (2023 - 2024)
+- Assisted senior developers with Python unit tests and API documentation.
+- Maintained scheduled cron jobs for weekly CSV exports.
+
+EDUCATION
+B.S. in Information Technology, Central State College (2023)
+
+SKILLS
+Python, FastAPI, Flask, PostgreSQL, Docker Compose, Git, Pytest

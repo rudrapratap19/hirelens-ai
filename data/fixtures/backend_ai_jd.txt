@@ -1,0 +1,20 @@
+Senior Python Backend & AI Platform Engineer (Cloud SaaS)
+
+About the Role:
+We are building high-throughput, multi-agent AI data platforms and need a senior backend engineer to own core API services, database performance, and production container orchestration.
+
+Required (Must-Have):
+- 4+ years of production Python backend development using FastAPI or Django.
+- Strong PostgreSQL schema design, indexing, and query optimization experience.
+- Hands-on experience containerizing and deploying services with Docker and Kubernetes.
+- Proven track record designing resilient, low-latency REST/async APIs in production.
+
+Seniority & Leadership:
+- Experience owning architecture decisions end-to-end and mentoring junior engineers.
+
+Preferred (Nice-to-Have):
+- Experience building stateful LLM or agentic workflows using LangGraph or LangChain.
+- Experience with Redis caching, Celery/async task queues, and GitHub Actions CI/CD.
+
+Domain:
+- Background building multi-tenant Cloud SaaS or high-throughput data platforms.

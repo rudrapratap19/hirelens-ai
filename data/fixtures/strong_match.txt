@@ -1,0 +1,25 @@
+Priya Nair
+Senior Python Backend & AI Platform Engineer | Seattle, WA
+Email: priya.nair@example.invalid
+
+SUMMARY
+Senior Backend & AI Platform Engineer with 6 years of experience architecting high-throughput Cloud SaaS APIs in Python/FastAPI, tuning PostgreSQL at scale, and orchestrating Kubernetes workloads.
+
+EXPERIENCE
+Nimbus Cloud Data (Multi-Tenant SaaS Platform) — Senior Backend Engineer (2022 - Present)
+- Architected async FastAPI microservices handling 18,000 requests/minute across multi-tenant SaaS workloads.
+- Optimized PostgreSQL composite indexes and connection pooling, cutting p95 query latency by 38% (from 420 ms to 260 ms).
+- Containerized 9 platform services with Docker and managed zero-downtime Kubernetes rollouts on AWS EKS with GitHub Actions CI/CD.
+- Built stateful LangGraph agent orchestration workflows with Redis-backed caching and Pydantic schema validation.
+- Mentored a team of 4 backend engineers and led weekly architecture design reviews.
+- Collaborated with cross-functional teams on product launches.
+
+VectorGrid Analytics — Software Engineer (2020 - 2022)
+- Developed Python/FastAPI ingestion pipelines and Redis async worker queues for real-time analytics dashboards.
+- Built automated pytest integration suites reaching 88% service coverage.
+
+EDUCATION
+B.S. in Computer Science, Pacific Tech University (2019)
+
+SKILLS
+Python, FastAPI, PostgreSQL, Docker, Kubernetes, LangGraph, LangChain, Redis, GitHub Actions, Pytest, AWS EKS
