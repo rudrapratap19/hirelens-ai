@@ -1,4 +1,4 @@
-# 🧭 HireLens AI (`hirelens-ai`)
+# 🔍 HireLens AI (`hirelens-ai`)
 
 **Multi-Agent Hiring-Panel Simulator & GitHub Cross-Verifier powered by LangGraph, Pydantic v2, PyMuPDF, and Streamlit.**
 

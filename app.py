@@ -40,7 +40,7 @@ MAX_HOST_RUNS_PER_SESSION = 5
 
 st.set_page_config(
     page_title="HireLens AI — Resume & GitHub Verifier",
-    page_icon="🧭",
+    page_icon="🔍",
     layout="wide",
 )
 
@@ -280,7 +280,7 @@ textarea {{
 <div class="hero-box">
 <div class="hero-top">
 <div>
-<div class="hero-title">🧭 HireLens AI</div>
+<div class="hero-title">🔍 HireLens AI</div>
 <p class="hero-sub">
 Multi-agent hiring panel & GitHub cross-verifier: factual PDF parsing, deterministic
 rubric scoring, skeptical critique, and zero-hallucination XYZ rewrites.
