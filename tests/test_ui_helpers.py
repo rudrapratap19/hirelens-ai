@@ -239,3 +239,61 @@ def test_build_customized_notes_markdown() -> None:
     assert "Bullet 1 (Ready)" in md
     assert "Cut latency 30% via FastAPI." in md
     assert "Used composite B-tree indexes." in md
+
+
+def test_streamlit_app_drive_link_and_job_link_fetch() -> None:
+    """AppTest verifies Drive Link resume fetch and Fetch JD pre-fill without exceptions."""
+    from src.tools.pdf_parser import PDFExtractionResult
+    from src.tools.url_fetcher import JobFetchResult, PDFUrlFetchResult
+
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=15)
+    at.run()
+    assert not at.exception
+
+    # Switch Card 1 input mode to Drive Link and fetch mocked Drive resume
+    at.session_state["input_mode"] = "Drive Link"
+    at.run()
+    assert not at.exception
+
+    drive_input = next(t for t in at.text_input if "Drive" in t.label)
+    drive_input.set_value("https://drive.google.com/file/d/abc123/view")
+    jd_url_input = next(t for t in at.text_input if "Job Posting URL" in t.label)
+    jd_url_input.set_value("https://boards.greenhouse.io/acme/jobs/1")
+
+    fake_pdf_res = PDFUrlFetchResult(
+        source_url="https://drive.google.com/file/d/abc123/view",
+        resolved_url="https://drive.google.com/uc?export=download&id=abc123",
+        extraction=PDFExtractionResult(
+            raw_text="Jordan Lee\nBuilt LangGraph evaluation workflows.",
+            extracted_links=["https://github.com/jordanlee"],
+            detected_github_username="jordanlee",
+            page_count=1,
+        ),
+    )
+    fake_jd_res = JobFetchResult(
+        source_url="https://boards.greenhouse.io/acme/jobs/1",
+        resolved_url="https://boards.greenhouse.io/acme/jobs/1",
+        title="AI Engineer",
+        company="Acme",
+        text="AI Engineer — Acme\n\nBuild Python + LangGraph agents with deterministic evals.",
+        extraction_method="jsonld",
+    )
+
+    with (
+        patch("src.tools.url_fetcher.fetch_resume_from_url", return_value=fake_pdf_res),
+        patch("src.tools.url_fetcher.fetch_job_description", return_value=fake_jd_res),
+    ):
+        fetch_drive_btn = next(b for b in at.button if b.label == "Fetch PDF")
+        fetch_drive_btn.click().run()
+        assert not at.exception
+        assert at.session_state["drive_fetch_error"] is None
+        assert at.session_state["github_input"] == "jordanlee"
+        assert at.session_state["drive_extraction"] is not None
+
+        fetch_jd_btn = next(b for b in at.button if b.label == "Fetch JD")
+        fetch_jd_btn.click().run()
+        assert not at.exception
+        assert at.session_state["jd_fetch_error"] is None
+        assert "AI Engineer — Acme" in at.session_state["jd_input"]
+

@@ -180,8 +180,9 @@ $$\text{Score (\%)} = \text{round}\left(\frac{\sum_{c \in \text{active}} \overli
   3. Strips bracketed user placeholders (`[X%]`, `[N users]`, `[10-20ms]`) from rewritten XYZ bullets before scanning.
   4. Any remaining numeric token absent from the resume sets `guardrail_passed = False` and triggers LangGraph's conditional edge back to `rewrite_coach` (up to `MAX_REWRITE_RETRIES = 2` attempts) with explicit offending-number feedback.
 
-### 5. Multi-User Security & Free-Tier Resilience
+### 5. Multi-User Security & URL/Free-Tier Resilience
 * **Context-isolated visitor keys:** `override_google_api_key` (`ContextVar[str | None]`) is set and reset around each Streamlit run in [`app.py`](app.py) (`try ... finally: override_google_api_key.reset(token)`), propagating across parallel LangGraph worker threads without mutating process-global `os.environ`.
+* **Drive Link & Job Link Input Adapters ([`src/tools/url_fetcher.py`](src/tools/url_fetcher.py)):** Converts public Google Drive / Google Docs links into validated PDF bytes for `parse_resume_pdf()` (5 MB limit) and extracts clean Job Descriptions via Schema.org `JobPosting` JSON-LD + sanitized HTML fallback (2 MB limit), guarding every URL and redirect hop against SSRF (`localhost`, private CIDRs, metadata IPs).
 * **Session host quota guard:** When visitors use the hosted API key without supplying their own Gemini key, runs are capped at `MAX_HOST_RUNS_PER_SESSION = 5` per browser session.
 * **Input budget guard:** Resumes longer than `MAX_RESUME_CHARS = 15,000` characters are cleanly truncated with a UI warning before hitting LLM limits.
 
@@ -231,7 +232,8 @@ hirelens-ai/
 │   │   └── compile_node.py         # Node 7: Final Markdown report compiler
 │   └── tools/
 │       ├── pdf_parser.py           # PyMuPDF text + hyperlink extractor
-│       └── github_client.py        # Bounded httpx GitHub REST API client
+│       ├── github_client.py        # Bounded httpx GitHub REST API client
+│       └── url_fetcher.py          # SSRF-guarded Drive resume & Job URL fetcher
 └── tests/
     ├── test_config.py              # LLM factory, host key checks, ContextVar & Groq failover tests
     ├── test_eval_suite.py          # Fixture sanity & live calibration eval (`pytest -m eval`)
@@ -239,7 +241,8 @@ hirelens-ai/
     ├── test_graph_and_guardrail.py # Full graph topology, retry loop & ContextVar propagation tests
     ├── test_pdf_parser.py          # PyMuPDF extraction & link detection tests
     ├── test_scoring.py             # Deterministic rubric weighting & normalization tests
-    └── test_ui_helpers.py          # Streamlit AppTest integration, stepper & SVG helper tests
+    ├── test_ui_helpers.py          # Streamlit AppTest integration, stepper & SVG helper tests
+    └── test_url_fetcher.py         # SSRF guard, Drive/Docs PDF & JSON-LD/HTML scraper tests
 ```
 
 ---
@@ -292,7 +295,7 @@ Edit `.env` and add at least one LLM key:
 ## Testing, Linting & Calibration Evals
 
 ### Offline Test Suite & Linter (Fast, Zero API Cost)
-`pyproject.toml` configures `addopts = "-m 'not eval'"` so `pytest` runs all **37 offline tests** (including mocked LangGraph execution, guardrail loop tests, PDF parser checks, GitHub mocks, failover unit tests, and Streamlit `AppTest` UI tests):
+`pyproject.toml` configures `addopts = "-m 'not eval'"` so `pytest` runs all **44 offline tests** (including mocked LangGraph execution, guardrail loop tests, PDF parser checks, GitHub mocks, SSRF/URL fetcher tests, failover unit tests, and Streamlit `AppTest` UI tests):
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

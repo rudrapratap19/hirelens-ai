@@ -1,0 +1,251 @@
+"""Unit tests for SSRF protection, Google Drive resume links, and Job Link scraping."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pymupdf
+import pytest
+
+from src.tools.url_fetcher import (
+    fetch_job_description,
+    fetch_resume_from_url,
+    normalize_google_drive_url,
+    validate_public_http_url,
+)
+
+
+def _public_resolver(_host: str) -> list[str]:
+    return ["93.184.216.34"]
+
+
+_PUBLIC_RESOLVER = _public_resolver
+
+
+def _build_pdf_bytes(text: str, link_uri: str | None = None) -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), text)
+    if link_uri:
+        page.insert_link(
+            {
+                "kind": pymupdf.LINK_URI,
+                "from": pymupdf.Rect(70, 80, 220, 105),
+                "uri": link_uri,
+            }
+        )
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_validate_public_http_url_blocks_ssrf_targets() -> None:
+    """Blocks non-HTTP schemes, localhost, metadata IPs, private CIDRs, and loopback DNS."""
+    for bad_url in (
+        "",
+        "file:///etc/passwd",
+        "ftp://example.com/file.pdf",
+        "http://localhost:8501",
+        "http://127.0.0.1/secret",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/internal",
+        "http://[::1]/",
+    ):
+        with pytest.raises(ValueError):
+            validate_public_http_url(bad_url, resolver=_PUBLIC_RESOLVER)
+
+    with pytest.raises(ValueError, match="non-public destination IP"):
+        validate_public_http_url("https://evil.example.com", resolver=lambda _h: ["192.168.1.10"])
+
+    assert (
+        validate_public_http_url("https://boards.greenhouse.io/acme/jobs/1", resolver=_PUBLIC_RESOLVER)
+        == "https://boards.greenhouse.io/acme/jobs/1"
+    )
+
+
+def test_normalize_google_drive_and_docs_urls() -> None:
+    """Converts Drive view/open/uc and Google Docs edit URLs into PDF export links."""
+    assert (
+        normalize_google_drive_url("https://drive.google.com/file/d/1AbCdEf123/view?usp=sharing")
+        == "https://drive.google.com/uc?export=download&id=1AbCdEf123"
+    )
+    assert (
+        normalize_google_drive_url("https://drive.google.com/open?id=XYZ_987")
+        == "https://drive.google.com/uc?export=download&id=XYZ_987"
+    )
+    assert (
+        normalize_google_drive_url("https://docs.google.com/document/d/DocId42/edit?tab=t.0")
+        == "https://docs.google.com/document/d/DocId42/export?format=pdf"
+    )
+    assert (
+        normalize_google_drive_url("https://example.com/resume.pdf")
+        == "https://example.com/resume.pdf"
+    )
+
+
+def test_fetch_resume_from_url_parses_drive_pdf_and_confirm_interstitial() -> None:
+    """Follows Drive confirm fallback and extracts PDF text + hidden GitHub handle."""
+    pdf_bytes = _build_pdf_bytes(
+        "Alex Rivera\nSenior Python & LangGraph Engineer",
+        link_uri="https://github.com/alexrivera",
+    )
+    calls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if "drive.google.com" in str(request.url):
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text='<html><form action="https://drive.usercontent.google.com/download?confirm=t"></form></html>',
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/pdf"},
+            content=pdf_bytes,
+        )
+
+    res = fetch_resume_from_url(
+        "https://drive.google.com/file/d/file999/view?usp=sharing",
+        transport=httpx.MockTransport(_handler),
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert res.error is None
+    assert res.extraction is not None
+    assert "Alex Rivera" in res.extraction.raw_text
+    assert res.extraction.detected_github_username == "alexrivera"
+    assert len(calls) == 2
+    assert "confirm=t" in calls[1]
+
+
+def test_fetch_resume_from_url_handles_private_html_size_limit_and_ssrf_redirect() -> None:
+    """Rejects private login HTML, oversized files, and redirects pointing to 127.0.0.1."""
+    private_transport = httpx.MockTransport(
+        lambda _req: httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text="<html><a href='https://accounts.google.com/ServiceLogin'>Sign in</a></html>",
+        )
+    )
+    private_res = fetch_resume_from_url(
+        "https://drive.google.com/file/d/priv123/view",
+        transport=private_transport,
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert private_res.extraction is None
+    assert private_res.error is not None and "Anyone with the link" in private_res.error
+
+    big_transport = httpx.MockTransport(
+        lambda _req: httpx.Response(200, headers={"content-length": "99999999"}, content=b"")
+    )
+    big_res = fetch_resume_from_url(
+        "https://example.com/huge.pdf",
+        max_bytes=1024,
+        transport=big_transport,
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert big_res.error is not None and "limit" in big_res.error.lower()
+
+    redirect_transport = httpx.MockTransport(
+        lambda _req: httpx.Response(302, headers={"location": "http://127.0.0.1:8501/secret"})
+    )
+    redir_res = fetch_resume_from_url(
+        "https://example.com/bounce.pdf",
+        transport=redirect_transport,
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert redir_res.error is not None and "blocked" in redir_res.error.lower()
+
+
+def test_fetch_job_description_extracts_jsonld_with_escaped_quotes() -> None:
+    """Extracts clean JobPosting fields from JSON-LD including list @type and HTML entities."""
+    jsonld_payload = {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": ["JobPosting"],
+                "title": "Senior AI Engineer",
+                "hiringOrganization": {"name": "HireLens Labs"},
+                "description": (
+                    "<p>Build &quot;production&quot; LangGraph multi-agent workflows with Python, "
+                    "Pydantic v2, fast REST APIs, and deterministic evaluation suites.</p>"
+                ),
+                "qualifications": "<ul><li>4+ years Python</li><li>LLM evaluation pipelines</li></ul>",
+            }
+        ],
+    }
+    html_doc = (
+        "<html><head>"
+        f'<script type="application/ld+json">{json.dumps(jsonld_payload)}</script>'
+        "</head><body><nav>Home Jobs</nav><p>Noise</p></body></html>"
+    )
+
+    res = fetch_job_description(
+        "https://boards.greenhouse.io/hirelens/jobs/123",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, headers={"content-type": "text/html"}, text=html_doc)
+        ),
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert res.error is None
+    assert res.extraction_method == "jsonld"
+    assert res.title == "Senior AI Engineer"
+    assert res.company == "HireLens Labs"
+    assert 'Build "production" LangGraph multi-agent workflows' in res.text
+    assert "- 4+ years Python" in res.text
+    assert "Home Jobs" not in res.text
+
+
+def test_fetch_job_description_html_fallback_bot_wall_and_js_shell() -> None:
+    """Falls back to sanitized HTML text and cleanly reports 403 bot walls or JS shells."""
+    clean_html = """
+    <html>
+      <head><style>.x{color:red}</style><script>console.log(1)</script></head>
+      <body>
+        <header>Company Careers Nav</header>
+        <main>
+          <h1>Backend Platform Engineer</h1>
+          <p>We are hiring an engineer to scale distributed Python services, PostgreSQL pipelines,
+          observability telemetry, and automated CI testing across cloud workloads.</p>
+          <ul>
+            <li>Design fault-tolerant microservices in Python</li>
+            <li>Collaborate on API reliability and latency benchmarks</li>
+          </ul>
+        </main>
+        <footer>Privacy Policy Terms</footer>
+      </body>
+    </html>
+    """
+    html_res = fetch_job_description(
+        "https://careers.example.com/backend",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, headers={"content-type": "text/html"}, text=clean_html)
+        ),
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert html_res.error is None
+    assert html_res.extraction_method == "html"
+    assert "Backend Platform Engineer" in html_res.text
+    assert "Design fault-tolerant microservices" in html_res.text
+    assert "Company Careers Nav" not in html_res.text
+    assert "Privacy Policy" not in html_res.text
+    assert "console.log" not in html_res.text
+
+    blocked_res = fetch_job_description(
+        "https://www.linkedin.com/jobs/view/12345",
+        transport=httpx.MockTransport(lambda _req: httpx.Response(403, text="Forbidden")),
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert blocked_res.error is not None and "blocked automated fetching" in blocked_res.error
+
+    js_shell_res = fetch_job_description(
+        "https://jobs.example.com/app",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200, headers={"content-type": "text/html"}, text="<html><body><div id='root'></div></body></html>"
+            )
+        ),
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert js_shell_res.error is not None and "copy-paste" in js_shell_res.error.lower()

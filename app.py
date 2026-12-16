@@ -18,7 +18,8 @@ from src.config import (
 )
 from src.graph import build_review_graph
 from src.models import ReviewState
-from src.tools.pdf_parser import parse_resume_pdf
+from src.tools.pdf_parser import PDFExtractionResult, parse_resume_pdf
+from src.tools.url_fetcher import fetch_job_description, fetch_resume_from_url
 from src.ui_helpers import (
     SAMPLE_GITHUB_USERNAME,
     SAMPLE_JOB_DESCRIPTION,
@@ -63,6 +64,12 @@ def _init_session_state() -> None:
     defaults: dict[str, Any] = {
         "input_mode": "Upload PDF",
         "resume_text_input": "",
+        "drive_url_input": "",
+        "drive_extraction": None,
+        "drive_fetch_error": None,
+        "jd_url_input": "",
+        "jd_fetch_error": None,
+        "jd_fetch_notice": None,
         "jd_input": "",
         "github_input": "",
         "pdf_sig": None,
@@ -82,6 +89,12 @@ def _init_session_state() -> None:
 def _load_demo_preset() -> None:
     st.session_state["input_mode"] = "Paste Text"
     st.session_state["resume_text_input"] = SAMPLE_RESUME_TEXT
+    st.session_state["drive_url_input"] = ""
+    st.session_state["drive_extraction"] = None
+    st.session_state["drive_fetch_error"] = None
+    st.session_state["jd_url_input"] = ""
+    st.session_state["jd_fetch_error"] = None
+    st.session_state["jd_fetch_notice"] = None
     st.session_state["jd_input"] = SAMPLE_JOB_DESCRIPTION
     st.session_state["github_input"] = SAMPLE_GITHUB_USERNAME
     st.session_state["pdf_extraction"] = None
@@ -361,11 +374,24 @@ col_left, col_right = st.columns(2, gap="large")
 resume_text = ""
 extracted_links: list[str] = []
 
+def _render_pdf_ready_preview(pdf_res: PDFExtractionResult) -> tuple[str, list[str]]:
+    """Display status badge and scrollable preview for a parsed PDF resume."""
+    gh_label = pdf_res.detected_github_username or "none detected"
+    st.success(
+        f"PDF Ready ✓ · **{pdf_res.page_count}** page(s) · "
+        f"**{len(pdf_res.extracted_links)}** link(s) · GitHub: `{gh_label}`"
+    )
+    with st.container(height=105, border=True):
+        st.caption("Extracted PDF Preview")
+        st.text(pdf_res.raw_text[:2500])
+    return pdf_res.raw_text, pdf_res.extracted_links
+
+
 with col_left, st.container(height=445, border=True):
     st.subheader("1. Candidate Resume")
     selected_mode = st.segmented_control(
         "Resume input method",
-        options=["Upload PDF", "Paste Text"],
+        options=["Upload PDF", "Drive Link", "Paste Text"],
         selection_mode="single",
         required=True,
         key="input_mode",
@@ -394,20 +420,54 @@ with col_left, st.container(height=445, border=True):
 
             pdf_res = st.session_state.get("pdf_extraction")
             if pdf_res is not None:
-                resume_text = pdf_res.raw_text
-                extracted_links = pdf_res.extracted_links
-                gh_label = pdf_res.detected_github_username or "none detected"
-                st.success(
-                    f"PDF Ready ✓ · **{pdf_res.page_count}** page(s) · "
-                    f"**{len(extracted_links)}** link(s) · GitHub: `{gh_label}`"
-                )
-                with st.container(height=105, border=True):
-                    st.caption("Extracted PDF Preview")
-                    st.text(resume_text[:2500])
+                resume_text, extracted_links = _render_pdf_ready_preview(pdf_res)
         else:
             st.caption(
-                "Drop a text-based PDF here, or switch to **Paste Text** / click "
-                "**Load Sample Resume + JD** in the sidebar."
+                "Drop a text-based PDF here, or switch to **Drive Link** / **Paste Text** or "
+                "click **Load Sample Resume + JD** in the sidebar."
+            )
+    elif mode == "Drive Link":
+        drive_col_url, drive_col_btn = st.columns([3.5, 1.3], vertical_alignment="bottom")
+        with drive_col_url:
+            drive_url = st.text_input(
+                "Google Drive / Docs PDF Link",
+                key="drive_url_input",
+                placeholder="https://drive.google.com/file/d/.../view?usp=sharing",
+            )
+        with drive_col_btn:
+            fetch_drive_clicked = st.button(
+                "Fetch PDF", key="fetch_drive_btn", use_container_width=True
+            )
+
+        if fetch_drive_clicked:
+            with st.spinner("Downloading & parsing resume PDF..."):
+                drive_res = fetch_resume_from_url(drive_url)
+            if drive_res.error or drive_res.extraction is None:
+                st.session_state["drive_extraction"] = None
+                st.session_state["drive_fetch_error"] = (
+                    drive_res.error or "Could not extract resume PDF."
+                )
+            else:
+                st.session_state["drive_fetch_error"] = None
+                st.session_state["drive_extraction"] = drive_res.extraction
+                if (
+                    drive_res.extraction.detected_github_username
+                    and not st.session_state["github_input"]
+                ):
+                    st.session_state["github_input"] = (
+                        drive_res.extraction.detected_github_username
+                    )
+
+        if st.session_state.get("drive_fetch_error"):
+            st.error(st.session_state["drive_fetch_error"])
+
+        drive_pdf = st.session_state.get("drive_extraction")
+        if drive_pdf is not None:
+            resume_text, extracted_links = _render_pdf_ready_preview(drive_pdf)
+        elif not st.session_state.get("drive_fetch_error"):
+            st.caption(
+                "Share your Drive file or Google Doc as **Anyone with the link can view**, "
+                "paste the link above, and click **Fetch PDF**."
             )
     else:
         resume_text = st.text_area(
@@ -420,11 +480,46 @@ with col_left, st.container(height=445, border=True):
 
 with col_right, st.container(height=445, border=True):
     st.subheader("2. Target Role & GitHub")
+    jd_col_url, jd_col_btn = st.columns([3.5, 1.3], vertical_alignment="bottom")
+    with jd_col_url:
+        jd_url = st.text_input(
+            "Job Posting URL (optional)",
+            key="jd_url_input",
+            placeholder="https://boards.greenhouse.io/... or company careers URL",
+        )
+    with jd_col_btn:
+        fetch_jd_clicked = st.button(
+            "Fetch JD", key="fetch_jd_btn", use_container_width=True
+        )
+
+    if fetch_jd_clicked:
+        with st.spinner("Fetching job description..."):
+            jd_res = fetch_job_description(jd_url)
+        if jd_res.error or not jd_res.text:
+            st.session_state["jd_fetch_error"] = jd_res.error or "Could not extract job text."
+            st.session_state["jd_fetch_notice"] = None
+        else:
+            st.session_state["jd_fetch_error"] = None
+            method_label = (
+                "structured JobPosting JSON-LD"
+                if jd_res.extraction_method == "jsonld"
+                else "cleaned webpage text"
+            )
+            st.session_state["jd_fetch_notice"] = (
+                f"Fetched via {method_label} ({len(jd_res.text):,} chars) — review or edit below."
+            )
+            st.session_state["jd_input"] = jd_res.text
+
+    if st.session_state.get("jd_fetch_error"):
+        st.error(st.session_state["jd_fetch_error"])
+    elif st.session_state.get("jd_fetch_notice"):
+        st.caption(st.session_state["jd_fetch_notice"])
+
     job_description = st.text_area(
         "Target Job Description",
-        height=235,
+        height=160,
         key="jd_input",
-        placeholder="Paste the job description requirements here...",
+        placeholder="Paste the job description requirements here, or fetch from a link above...",
     )
     github_override = st.text_input(
         "GitHub Username (optional)",
