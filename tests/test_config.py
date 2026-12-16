@@ -134,3 +134,71 @@ def test_invoke_structured_skips_groq_failover_when_disabled(
     monkeypatch.setenv("GROQ_API_KEY", "your_groq_api_key_here")
     with pytest.raises(RuntimeError, match="503 UNAVAILABLE"):
         invoke_structured(_FailingChatModel(), _DemoSchema, [("human", "ping")])
+
+
+def test_placeholder_detection_blocks_doc_placeholders_and_ellipsis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Doc template placeholders like `paste_your_...` and `AIza...` are rejected as unconfigured."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "paste_your_google_ai_studio_key_here")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_...")
+    assert is_host_api_key_configured("gemini") is False
+    assert is_host_api_key_configured("groq") is False
+
+
+def test_invoke_structured_auth_error_skips_host_groq_for_visitor_and_combines_host_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Auth errors never spend host Groq quota on bad visitor keys, and surface combined host errors."""
+
+    class _BadKeyModel(BaseChatModel):
+        model: str = "gemini-3.5-flash-lite"
+
+        @property
+        def _llm_type(self) -> str:
+            return "bad-key-stub"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="ok"))])
+
+        def with_structured_output(self, schema, **kwargs):
+            def _boom(_messages):
+                raise RuntimeError("400 INVALID_ARGUMENT: API_KEY_INVALID")
+
+            return RunnableLambda(_boom)
+
+    class _FailingGroqBackup:
+        def with_structured_output(self, schema):
+            def _boom(_messages):
+                raise RuntimeError("401 Invalid API Key on Groq")
+
+            return RunnableLambda(_boom)
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GOOGLE_API_KEY", "AIza_real_host_key")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_real_host_key")
+    monkeypatch.setenv("ENABLE_GROQ_FAILOVER", "true")
+    monkeypatch.setattr("src.config._build_groq_llm", lambda temperature=0.0: _FailingGroqBackup())
+
+    # 1. Visitor override bad key: fail fast without invoking Groq backup
+    groq_called = False
+
+    def _track_groq(temperature=0.0):
+        nonlocal groq_called
+        groq_called = True
+        return _FailingGroqBackup()
+
+    monkeypatch.setattr("src.config._build_groq_llm", _track_groq)
+    token = override_google_api_key.set("bad-visitor-key")
+    try:
+        with pytest.raises(RuntimeError, match="API_KEY_INVALID"):
+            invoke_structured(_BadKeyModel(), _DemoSchema, [("human", "ping")])
+    finally:
+        override_google_api_key.reset(token)
+    assert groq_called is False
+
+    # 2. Host keys both invalid: combined error includes BOTH Gemini and Groq causes
+    monkeypatch.setattr("src.config._build_groq_llm", lambda temperature=0.0: _FailingGroqBackup())
+    with pytest.raises(RuntimeError, match="gemini:gemini-3.5-flash-lite.*groq") as exc_info:
+        invoke_structured(_BadKeyModel(), _DemoSchema, [("human", "ping")])
+    assert "401 Invalid API Key on Groq" in str(exc_info.value)

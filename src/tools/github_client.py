@@ -115,15 +115,17 @@ def _fetch_readme_excerpt(
     client: httpx.Client,
     full_name: str,
     token: str | None,
-) -> str:
-    """Fetch raw README markdown for a repo, returning empty string if missing."""
+) -> tuple[str, bool]:
+    """Fetch raw README markdown for a repo, flagging rate limits separately."""
     response = client.get(
         f"{_GITHUB_API_BASE}/repos/{full_name}/readme",
         headers=_build_headers(token, accept="application/vnd.github.raw+json"),
     )
     if response.status_code == 200:
-        return _truncate_readme(response.text)
-    return ""
+        return _truncate_readme(response.text), False
+    if response.status_code in (403, 429):
+        return "", True
+    return "", False
 
 
 def fetch_github_snapshot(
@@ -186,25 +188,37 @@ def fetch_github_snapshot(
                 )
             repos_resp.raise_for_status()
             raw_repos = repos_resp.json()
+            if not isinstance(raw_repos, list):
+                return GitHubProfileSnapshot(
+                    username=clean_user,
+                    error="Unexpected response format from GitHub repositories API.",
+                )
 
             # Exclude forks so we evaluate the candidate's own code and READMEs.
-            original_repos = [repo for repo in raw_repos if not repo.get("fork", False)]
+            original_repos = [
+                repo for repo in raw_repos if isinstance(repo, dict) and not repo.get("fork", False)
+            ]
             original_repos.sort(
-                key=lambda r: (r.get("stargazers_count", 0), r.get("pushed_at", "")),
+                key=lambda r: (int(r.get("stargazers_count") or 0), r.get("pushed_at") or ""),
                 reverse=True,
             )
             top_repos = original_repos[:MAX_REPOS_TO_INSPECT]
 
             summaries: list[GitHubRepoSummary] = []
+            readme_rate_limited = False
             for repo in top_repos:
                 full_name = repo.get("full_name") or f"{clean_user}/{repo.get('name', '')}"
-                readme_excerpt = _fetch_readme_excerpt(client, full_name, resolved_token)
+                readme_excerpt = ""
+                if not readme_rate_limited:
+                    readme_excerpt, readme_rate_limited = _fetch_readme_excerpt(
+                        client, full_name, resolved_token
+                    )
                 summaries.append(
                     GitHubRepoSummary(
                         name=full_name,
                         description=repo.get("description"),
                         language=repo.get("language"),
-                        stars=int(repo.get("stargazers_count", 0)),
+                        stars=int(repo.get("stargazers_count") or 0),
                         updated_at=repo.get("pushed_at") or "",
                         topics=list(repo.get("topics") or []),
                         readme_excerpt=readme_excerpt,
@@ -213,14 +227,14 @@ def fetch_github_snapshot(
 
             return GitHubProfileSnapshot(
                 username=clean_user,
-                name=user_data.get("name"),
-                bio=user_data.get("bio"),
-                public_repos=int(user_data.get("public_repos", 0)),
-                followers=int(user_data.get("followers", 0)),
+                name=user_data.get("name") if isinstance(user_data, dict) else None,
+                bio=user_data.get("bio") if isinstance(user_data, dict) else None,
+                public_repos=int((user_data.get("public_repos") or 0) if isinstance(user_data, dict) else 0),
+                followers=int((user_data.get("followers") or 0) if isinstance(user_data, dict) else 0),
                 repos=summaries,
             )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
         return GitHubProfileSnapshot(
             username=clean_user,
-            error=f"Network/HTTP error querying GitHub: {exc}",
+            error=f"Network/API error querying GitHub: {exc}",
         )

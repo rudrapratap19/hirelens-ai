@@ -68,3 +68,27 @@ def test_parse_pdf_raises_on_missing_file(tmp_path: Path) -> None:
     """A nonexistent file path should raise FileNotFoundError."""
     with pytest.raises(FileNotFoundError):
         parse_resume_pdf(tmp_path / "does_not_exist.pdf")
+
+
+def test_parse_pdf_rejects_corrupted_encrypted_and_oversized_inputs() -> None:
+    """Corrupted bytes, encrypted PDFs, and >5MB inputs raise friendly ValueError."""
+    from src.tools.pdf_parser import DEFAULT_MAX_PDF_BYTES
+
+    with pytest.raises(ValueError, match="corrupted or encrypted"):
+        parse_resume_pdf(b"not-a-real-pdf-at-all")
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Secret Resume")
+    encrypted_bytes = doc.tobytes(
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        user_pw="secret",
+        owner_pw="owner",
+    )
+    doc.close()
+    with pytest.raises(ValueError, match="password-protected or encrypted"):
+        parse_resume_pdf(encrypted_bytes)
+
+    oversized = b"%PDF-" + (b"0" * DEFAULT_MAX_PDF_BYTES)
+    with pytest.raises(ValueError, match="upload limit"):
+        parse_resume_pdf(oversized)

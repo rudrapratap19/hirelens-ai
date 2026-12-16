@@ -23,6 +23,7 @@ from src.ui_helpers import (
     compute_category_breakdown,
     extract_placeholders,
     format_node_status,
+    format_pipeline_error,
     render_category_bars_html,
     render_pipeline_stepper_html,
     render_score_ring_svg,
@@ -296,4 +297,74 @@ def test_streamlit_app_drive_link_and_job_link_fetch() -> None:
         assert not at.exception
         assert at.session_state["jd_fetch_error"] is None
         assert "AI Engineer — Acme" in at.session_state["jd_input"]
+
+
+def test_format_pipeline_error_and_failed_stepper() -> None:
+    """Error classifier maps auth/429/503 errors cleanly and stepper marks failed nodes red."""
+    auth_head, auth_hint = format_pipeline_error(RuntimeError("400 INVALID_ARGUMENT: API_KEY_INVALID"))
+    assert "authentication failed" in auth_head.lower()
+    assert "Secrets" in auth_hint
+
+    rate_head, _ = format_pipeline_error(RuntimeError("429 rate limit exceeded on TPM"))
+    assert "429" in rate_head
+
+    down_head, _ = format_pipeline_error(RuntimeError("503 UNAVAILABLE"))
+    assert "unavailable" in down_head.lower()
+
+    html_out = render_pipeline_stepper_html(
+        completed={"parse_resume", "match_jd"},
+        skipped={"github_branch"},
+        active=set(),
+        failed={"hiring_manager"},
+        elapsed=4.2,
+    )
+    assert "is-failed" in html_out
+    assert "Pipeline stopped on error" in html_out
+
+
+def test_streamlit_app_renders_friendly_error_and_partial_results() -> None:
+    """When graph.stream fails downstream after match_jd, partial results still render cleanly."""
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=15)
+    at.run()
+    demo_btn = next(b for b in at.sidebar.button if "Load Sample" in b.label)
+    demo_btn.click().run()
+
+    def _failing_stream(*_args, **_kwargs):
+        yield {
+            "parse_resume": {
+                "parsed_resume": ParsedResume(candidate_name="Alex Rivera", skills=["Python"]),
+                "github_username": None,
+            }
+        }
+        yield {
+            "match_jd": {
+                "match_report": MatchEvaluation(
+                    criteria=[
+                        CriterionScore(
+                            requirement="Python",
+                            category="must_have",
+                            status="met",
+                            evidence="4 yrs Python",
+                        )
+                    ],
+                    weighted_score_pct=88.0,
+                    summary="Strong Python match.",
+                )
+            }
+        }
+        yield {"skip_github": {"github_report": None}}
+        raise RuntimeError("429 RateLimitError: TPM limit reached")
+
+    fake_graph = MagicMock()
+    fake_graph.stream.side_effect = _failing_stream
+
+    with patch("src.graph.build_review_graph", return_value=fake_graph):
+        run_btn = next(b for b in at.button if "Run HireLens" in b.label)
+        run_btn.click().run()
+
+    assert not at.exception
+    assert any("Free-tier rate limit reached" in e.value for e in at.error)
+    assert any("partial results" in w.value.lower() for w in at.warning)
+    assert at.session_state["review_result"]["match_report"].weighted_score_pct == 88.0
 

@@ -249,3 +249,23 @@ def test_fetch_job_description_html_fallback_bot_wall_and_js_shell() -> None:
         resolver=_PUBLIC_RESOLVER,
     )
     assert js_shell_res.error is not None and "copy-paste" in js_shell_res.error.lower()
+
+
+def test_url_fetcher_aborts_chunked_oversized_stream_without_content_length() -> None:
+    """Streaming guard aborts downloads exceeding max_bytes even when Content-Length is absent."""
+
+    class _ChunkedStream(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(10):
+                yield b"X" * 512
+
+    transport = httpx.MockTransport(
+        lambda _req: httpx.Response(200, headers={"content-type": "text/html"}, stream=_ChunkedStream())
+    )
+    res = fetch_job_description(
+        "https://careers.example.com/huge",
+        max_html_bytes=1024,
+        transport=transport,
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert res.error is not None and "limit" in res.error.lower()

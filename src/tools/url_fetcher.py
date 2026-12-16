@@ -210,27 +210,36 @@ def _fetch_with_safe_redirects(
 
     with httpx.Client(**client_kwargs) as client:
         for _ in range(_MAX_REDIRECT_HOPS + 1):
-            response = client.get(current_url)
-            if response.is_redirect:
-                location = response.headers.get("location")
-                if not location:
-                    raise ValueError("Received redirect without a Location header.")
-                next_url = urljoin(current_url, location)
-                current_url = validate_public_http_url(next_url, resolver=resolver)
-                continue
+            with client.stream("GET", current_url) as response:
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise ValueError("Received redirect without a Location header.")
+                    next_url = urljoin(current_url, location)
+                    current_url = validate_public_http_url(next_url, resolver=resolver)
+                    continue
 
-            content_length = response.headers.get("content-length")
-            if content_length and content_length.isdigit() and int(content_length) > max_bytes:
-                raise ValueError(
-                    f"File exceeds the {max_bytes // (1024 * 1024)} MB safety download limit."
+                content_length = response.headers.get("content-length")
+                if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+                    raise ValueError(
+                        f"File exceeds the {max_bytes // (1024 * 1024)} MB safety download limit."
+                    )
+
+                chunks = bytearray()
+                for chunk in response.iter_bytes():
+                    chunks.extend(chunk)
+                    if len(chunks) > max_bytes:
+                        raise ValueError(
+                            f"Downloaded content exceeds the {max_bytes // (1024 * 1024)} MB safety limit."
+                        )
+
+                materialized = httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    content=bytes(chunks),
+                    request=response.request,
                 )
-
-            if len(response.content) > max_bytes:
-                raise ValueError(
-                    f"Downloaded content exceeds the {max_bytes // (1024 * 1024)} MB safety limit."
-                )
-
-            return current_url, response
+                return current_url, materialized
 
     raise ValueError(f"Too many redirects (exceeded {_MAX_REDIRECT_HOPS} hops).")
 

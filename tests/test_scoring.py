@@ -148,3 +148,22 @@ def test_match_jd_node_requires_parsed_resume() -> None:
     """Calling match_jd_node before parse_resume should raise ValueError."""
     with pytest.raises(ValueError, match="parsed_resume"):
         match_jd_node({"job_description": "Python role"})
+
+
+def test_match_jd_node_rejects_empty_llm_criteria() -> None:
+    """If the LLM returns zero criteria, raise ValueError rather than silently scoring 0.0%."""
+    fake_structured = MagicMock()
+    fake_structured.invoke.return_value = _LLMRubricAssessment(criteria=[], summary="Empty")
+    fake_llm = MagicMock()
+    fake_llm.with_structured_output.return_value = fake_structured
+
+    with (
+        patch("src.nodes.match_node.get_llm", return_value=fake_llm),
+        pytest.raises(ValueError, match="zero rubric criteria"),
+    ):
+        match_jd_node(
+            {
+                "parsed_resume": ParsedResume(candidate_name="Alex"),
+                "job_description": "Python engineer",
+            }
+        )

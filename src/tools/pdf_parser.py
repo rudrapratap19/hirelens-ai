@@ -16,6 +16,8 @@ from pathlib import Path
 import pymupdf
 from pydantic import BaseModel, Field
 
+DEFAULT_MAX_PDF_BYTES = 5 * 1024 * 1024  # 5 MB
+
 # Regex matching URLs either with explicit scheme or bare github.com/linkedin.com paths
 _URL_PATTERN = re.compile(
     r"(?:https?://[^\s<>()\"']+|(?:www\.)?(?:github|linkedin)\.com/[^\s<>()\"']+)",
@@ -86,6 +88,10 @@ def _dedupe_preserve_order(items: list[str]) -> list[str]:
 
 def _extract_from_document(doc: pymupdf.Document) -> PDFExtractionResult:
     """Read text and link annotations across all pages of an open PyMuPDF document."""
+    if doc.needs_pass or doc.is_encrypted:
+        raise ValueError(
+            "This PDF is password-protected or encrypted. Please export an unlocked text-based PDF."
+        )
     if doc.page_count == 0:
         raise ValueError("The PDF contains 0 pages.")
 
@@ -136,11 +142,30 @@ def parse_resume_pdf(source: str | Path | bytes) -> PDFExtractionResult:
         pdf_path = Path(source)
         if not pdf_path.exists():
             raise FileNotFoundError(f"Resume PDF not found: {pdf_path}")
-        with pymupdf.open(pdf_path) as doc:
-            return _extract_from_document(doc)
+        if pdf_path.stat().st_size > DEFAULT_MAX_PDF_BYTES:
+            raise ValueError(
+                f"Resume PDF exceeds the {DEFAULT_MAX_PDF_BYTES // (1024 * 1024)} MB upload limit."
+            )
+        try:
+            with pymupdf.open(pdf_path) as doc:
+                return _extract_from_document(doc)
+        except (pymupdf.FileDataError, RuntimeError) as exc:
+            raise ValueError(
+                "Could not read this file as a valid PDF (it may be corrupted or encrypted)."
+            ) from exc
 
     if isinstance(source, (bytes, bytearray)):
-        with pymupdf.open(stream=bytes(source), filetype="pdf") as doc:
-            return _extract_from_document(doc)
+        raw_bytes = bytes(source)
+        if len(raw_bytes) > DEFAULT_MAX_PDF_BYTES:
+            raise ValueError(
+                f"Resume PDF exceeds the {DEFAULT_MAX_PDF_BYTES // (1024 * 1024)} MB upload limit."
+            )
+        try:
+            with pymupdf.open(stream=raw_bytes, filetype="pdf") as doc:
+                return _extract_from_document(doc)
+        except (pymupdf.FileDataError, RuntimeError) as exc:
+            raise ValueError(
+                "Could not read this file as a valid PDF (it may be corrupted or encrypted)."
+            ) from exc
 
     raise TypeError(f"Expected str, Path, or bytes; got {type(source).__name__}.")

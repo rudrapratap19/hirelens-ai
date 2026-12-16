@@ -169,3 +169,65 @@ def test_normalize_github_username_handles_urls_and_reserved_paths() -> None:
     assert normalize_github_username("github.com/rudra-dev?tab=repositories") == "rudra-dev"
     assert normalize_github_username("https://github.com/features") == ""
     assert normalize_github_username("https://gitlab.com/someone") == ""
+
+
+def test_inspect_github_node_degrades_gracefully_on_transient_llm_error() -> None:
+    """Optional GitHub LLM failure degrades to partial report instead of crashing the panel."""
+    fake_structured = MagicMock()
+    fake_structured.invoke.side_effect = RuntimeError("429 RateLimitError")
+    fake_llm = MagicMock()
+    fake_llm.with_structured_output.return_value = fake_structured
+
+    with patch("src.nodes.github_node.get_llm", return_value=fake_llm), patch(
+        "src.nodes.github_node.fetch_github_snapshot"
+    ) as mock_fetch:
+        mock_fetch.return_value.username = "realuser"
+        mock_fetch.return_value.error = None
+        mock_repo = MagicMock()
+        mock_repo.name = "realuser/agent-eval"
+        mock_fetch.return_value.repos = [mock_repo]
+
+        result = inspect_github_node(
+            {
+                "github_username": "realuser",
+                "parsed_resume": ParsedResume(candidate_name="Alex"),
+            }
+        )
+
+    report = result["github_report"]
+    assert isinstance(report, GitHubVerification)
+    assert report.analyzed_repos == ["realuser/agent-eval"]
+    assert "temporary LLM/rate-limit error" in report.inconsistencies[0]
+
+
+def test_fetch_github_snapshot_handles_bad_json_and_nullable_counts() -> None:
+    """Malformed JSON payloads fail cleanly and null counts coerce to zero without TypeError."""
+    bad_json_transport = _make_mock_transport({"/users/badjson": (200, "<html>502</html>")})
+    bad_snap = fetch_github_snapshot("badjson", transport=bad_json_transport)
+    assert bad_snap.error is not None and "Network/API error" in bad_snap.error
+
+    null_counts_transport = _make_mock_transport(
+        {
+            "/users/okuser": (200, {"name": "Ok User", "public_repos": None, "followers": None}),
+            "/users/okuser/repos": (
+                200,
+                [
+                    {
+                        "name": "repo1",
+                        "full_name": "okuser/repo1",
+                        "fork": False,
+                        "stargazers_count": None,
+                        "pushed_at": None,
+                        "topics": None,
+                    }
+                ],
+            ),
+            "/repos/okuser/repo1/readme": (429, "rate limited"),
+        }
+    )
+    ok_snap = fetch_github_snapshot("okuser", transport=null_counts_transport)
+    assert ok_snap.error is None
+    assert ok_snap.public_repos == 0
+    assert len(ok_snap.repos) == 1
+    assert ok_snap.repos[0].stars == 0
+    assert ok_snap.repos[0].readme_excerpt == ""

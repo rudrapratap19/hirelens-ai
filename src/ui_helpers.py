@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from src.config import MAX_REWRITE_RETRIES, RUBRIC_WEIGHTS
+from src.config import MAX_REWRITE_RETRIES, RUBRIC_WEIGHTS, is_auth_or_client_error
 from src.models import MatchEvaluation, ReviewState
 
 CATEGORY_LABELS: dict[str, str] = {
@@ -243,21 +243,28 @@ def render_pipeline_stepper_html(
     node_durations: dict[str, float] | None = None,
     retry_count: int = 0,
     elapsed: float = 0.0,
+    failed: set[str] | None = None,
 ) -> str:
     """Render an animated 7-stage LangGraph pipeline stepper for `st.html()`."""
     notes = node_notes or {}
     durations = node_durations or {}
+    failed_set = failed or set()
     total_stages = len(PIPELINE_STAGES)
     done_count = len(completed | skipped)
     pct = min(100, round((done_count / total_stages) * 100))
 
     cards: list[str] = []
     for idx, (key, title) in enumerate(PIPELINE_STAGES, start=1):
-        is_active = key in active
-        is_done = key in completed
-        is_skipped = key in skipped
+        is_failed = key in failed_set
+        is_active = key in active and not is_failed
+        is_done = key in completed and not is_failed
+        is_skipped = key in skipped and not is_failed
 
-        if is_active:
+        if is_failed:
+            state_cls = "is-failed"
+            icon_html = '<span class="step-fail">✗</span>'
+            sub_text = "Failed"
+        elif is_active:
             state_cls = "is-active"
             icon_html = '<span class="step-dot pulse-dot"></span>'
             sub_text = "Retry #2..." if (key == "rewrite_coach" and retry_count >= 1) else "Running..."
@@ -289,7 +296,12 @@ def render_pipeline_stepper_html(
             "</div>"
         )
 
-    status_label = "Pipeline complete" if done_count == total_stages and not active else "Executing LangGraph nodes"
+    if failed_set:
+        status_label = "Pipeline stopped on error"
+    elif done_count == total_stages and not active:
+        status_label = "Pipeline complete"
+    else:
+        status_label = "Executing LangGraph nodes"
     return (
         "<style>"
         "@keyframes pulseGlow{0%,100%{box-shadow:0 0 0 0 rgba(79,70,229,.45);transform:scale(1)}"
@@ -310,6 +322,7 @@ def render_pipeline_stepper_html(
         "background:#F8FAFC;transition:all .25s ease;}"
         ".step-card.is-active{border-color:#6366F1;background:#EEF2FF;}"
         ".step-card.is-done{border-color:#A7F3D0;background:#ECFDF5;}"
+        ".step-card.is-failed{border-color:#FECACA;background:#FEF2F2;}"
         ".step-card.is-skipped,.step-card.is-pending{opacity:.65;}"
         ".step-head{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#0F172A;margin-bottom:3px;}"
         ".step-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}"
@@ -317,6 +330,7 @@ def render_pipeline_stepper_html(
         ".step-dot{width:9px;height:9px;border-radius:50%;background:#4F46E5;display:inline-block;flex-shrink:0;}"
         ".pulse-dot{animation:pulseGlow 1.3s ease-in-out infinite;}"
         ".step-check{color:#059669;font-weight:700;font-size:12px;}"
+        ".step-fail{color:#DC2626;font-weight:700;font-size:12px;}"
         ".step-skip,.step-num{color:#64748B;font-size:11px;font-weight:600;}"
         ".retry-pill{margin-left:auto;font-size:10px;padding:1px 6px;border-radius:999px;"
         "background:#FEF3C7;color:#B45309;border:1px solid #FCD34D;}"
@@ -485,3 +499,40 @@ def build_customized_notes_markdown(
         lines.append("")
 
     return "\n".join(lines).strip() + "\n"
+
+
+def format_pipeline_error(exc: Exception) -> tuple[str, str]:
+    """Classify a pipeline exception into a crisp headline and user recovery hint."""
+    detail = f"{type(exc).__name__}: {exc}".lower()
+
+    if is_auth_or_client_error(exc) or "is missing" in detail or "unsupported llm_provider" in detail:
+        return (
+            "API key authentication failed",
+            (
+                "Check GOOGLE_API_KEY / GROQ_API_KEY in `.env` or Streamlit Cloud Secrets, "
+                "or paste your own valid free Gemini API key in the sidebar."
+            ),
+        )
+
+    if any(tok in detail for tok in ("429", "rate_limit", "rate limit", "tokens per minute", "resource_exhausted", "quota")):
+        return (
+            "Free-tier rate limit reached (HTTP 429)",
+            (
+                "Temporary token/request limit hit. Wait ~10–15 seconds and click Run HireLens "
+                "Review again, or supply your own Gemini API key in the sidebar."
+            ),
+        )
+
+    if any(tok in detail for tok in ("503", "504", "502", "unavailable", "timeout", "timed out", "apiconnectionerror", "connecterror")):
+        return (
+            "Upstream AI service temporarily unavailable",
+            "The model provider experienced a transient spike or timeout. Please retry in a few seconds.",
+        )
+
+    if isinstance(exc, ValueError):
+        return ("Invalid input or structured output", str(exc)[:220])
+
+    return (
+        "Review pipeline encountered an unexpected error",
+        "Expand the technical details below for diagnostics and try running the review again.",
+    )

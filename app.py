@@ -18,6 +18,7 @@ from src.config import (
 )
 from src.graph import build_review_graph
 from src.models import ReviewState
+from src.nodes.compile_node import compile_report_node
 from src.tools.pdf_parser import PDFExtractionResult, parse_resume_pdf
 from src.tools.url_fetcher import fetch_job_description, fetch_resume_from_url
 from src.ui_helpers import (
@@ -29,6 +30,7 @@ from src.ui_helpers import (
     build_customized_notes_markdown,
     compute_category_breakdown,
     extract_placeholders,
+    format_pipeline_error,
     render_category_bars_html,
     render_pipeline_stepper_html,
     render_score_ring_svg,
@@ -76,6 +78,7 @@ def _init_session_state() -> None:
         "pdf_extraction": None,
         "review_result": None,
         "review_elapsed": 0.0,
+        "partial_error_notice": None,
         "host_runs_used": 0,
         "scorecard_filter": "All",
         "selected_q": "Q1",
@@ -95,6 +98,7 @@ def _load_demo_preset() -> None:
     st.session_state["jd_url_input"] = ""
     st.session_state["jd_fetch_error"] = None
     st.session_state["jd_fetch_notice"] = None
+    st.session_state["partial_error_notice"] = None
     st.session_state["jd_input"] = SAMPLE_JOB_DESCRIPTION
     st.session_state["github_input"] = SAMPLE_GITHUB_USERNAME
     st.session_state["pdf_extraction"] = None
@@ -104,6 +108,7 @@ def _load_demo_preset() -> None:
 def _reset_review() -> None:
     st.session_state["review_result"] = None
     st.session_state["review_elapsed"] = 0.0
+    st.session_state["partial_error_notice"] = None
     st.session_state["practice_notes"] = {}
     st.session_state["selected_q"] = "Q1"
     st.session_state["scorecard_filter"] = "All"
@@ -546,7 +551,7 @@ skeleton_slot = st.empty()
 
 if run_clicked:
     if not resume_text.strip():
-        st.error("Please upload a PDF or paste resume text first.")
+        st.error("Please upload a PDF, fetch a Drive link, or paste resume text first.")
     elif not job_description.strip():
         st.error("Please paste a target Job Description.")
     elif (
@@ -643,12 +648,43 @@ if run_clicked:
                 st.session_state["host_runs_used"] += 1
             st.session_state["review_result"] = accumulated
             st.session_state["review_elapsed"] = elapsed
+            st.session_state["partial_error_notice"] = None
             st.session_state["practice_notes"] = {}
             st.session_state["selected_q"] = "Q1"
             st.toast(f"HireLens AI review complete in {elapsed:.1f}s!", icon="✅")
         except Exception as exc:  # noqa: BLE001 - UI boundary prevents raw traceback crash
+            elapsed = time.perf_counter() - start_time
             skeleton_slot.empty()
-            st.error(f"Pipeline error: {exc}")
+            failed_stages = set(active) if active else {"parse_resume"}
+            active.clear()
+            with stepper_slot:
+                st.html(
+                    render_pipeline_stepper_html(
+                        completed=completed,
+                        skipped=skipped,
+                        active=active,
+                        failed=failed_stages,
+                        node_notes=node_notes,
+                        node_durations=node_durations,
+                        retry_count=int(accumulated.get("rewrite_attempts", 0)),
+                        elapsed=elapsed,
+                    )
+                )
+
+            headline, hint = format_pipeline_error(exc)
+            st.error(f"**{headline}** — {hint}")
+            with st.expander("Technical error details"):
+                st.code(str(exc)[:800])
+
+            if accumulated.get("match_report") is not None:
+                if not accumulated.get("final_markdown"):
+                    accumulated.update(compile_report_node(accumulated))
+                st.session_state["review_result"] = accumulated
+                st.session_state["review_elapsed"] = elapsed
+                st.session_state["partial_error_notice"] = (
+                    "Showing partial results completed before the pipeline stopped "
+                    "(some downstream tabs may be incomplete)."
+                )
         finally:
             override_google_api_key.reset(token)
 
@@ -683,6 +719,8 @@ if not result and not run_clicked:
 
 # --- Interactive Results Dashboard ---
 if result:
+    if st.session_state.get("partial_error_notice"):
+        st.warning(st.session_state["partial_error_notice"])
     match_report = result.get("match_report")
     github_report = result.get("github_report")
     critique = result.get("critique")

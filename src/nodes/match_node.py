@@ -104,6 +104,12 @@ def match_jd_node(state: ReviewState) -> dict[str, object]:
         ],
     )
 
+    if not assessment.criteria:
+        raise ValueError(
+            "JD matcher returned zero rubric criteria. Ensure the Job Description contains "
+            "clear requirements and try again."
+        )
+
     score_pct = calculate_weighted_score(assessment.criteria)
     evaluation = MatchEvaluation(
         criteria=assessment.criteria,

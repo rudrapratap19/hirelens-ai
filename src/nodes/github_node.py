@@ -10,8 +10,9 @@ Key engineering principle:
 from __future__ import annotations
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import ValidationError
 
-from src.config import get_llm, invoke_structured
+from src.config import get_llm, invoke_structured, is_auth_or_client_error
 from src.models import GitHubVerification, ReviewState
 from src.tools.github_client import fetch_github_snapshot
 
@@ -53,19 +54,39 @@ def inspect_github_node(state: ReviewState) -> dict[str, object]:
             )
         }
 
-    verification: GitHubVerification = invoke_structured(
-        get_llm(tier="fast"),
-        GitHubVerification,
-        [
-            SystemMessage(content=_GITHUB_SYSTEM_PROMPT),
-            HumanMessage(
-                content=(
-                    f"Parsed Resume (JSON):\n{parsed_resume.model_dump_json(indent=2)}\n\n"
-                    f"GitHub Public Snapshot (JSON):\n{snapshot.model_dump_json(indent=2)}"
-                )
-            ),
-        ],
-    )
+    try:
+        verification: GitHubVerification = invoke_structured(
+            get_llm(tier="fast"),
+            GitHubVerification,
+            [
+                SystemMessage(content=_GITHUB_SYSTEM_PROMPT),
+                HumanMessage(
+                    content=(
+                        f"Parsed Resume (JSON):\n{parsed_resume.model_dump_json(indent=2)}\n\n"
+                        f"GitHub Public Snapshot (JSON):\n{snapshot.model_dump_json(indent=2)}"
+                    )
+                ),
+            ],
+        )
+    except Exception as exc:
+        detail = str(exc).lower()
+        if (
+            is_auth_or_client_error(exc)
+            or (isinstance(exc, ValueError) and ("is missing" in detail or "unsupported llm_provider" in detail))
+        ) and not isinstance(exc, ValidationError):
+            raise
+        return {
+            "github_report": GitHubVerification(
+                username=snapshot.username,
+                analyzed_repos=[repo.name for repo in snapshot.repos],
+                inconsistencies=[
+                    (
+                        "GitHub AI cross-check could not finish due to a temporary LLM/rate-limit "
+                        "error; core JD review and bullet rewrites completed."
+                    )
+                ],
+            )
+        }
 
     # Deterministically keep exact analyzed repo names & username from the API snapshot.
     verification = verification.model_copy(

@@ -42,29 +42,40 @@ MAX_REWRITE_RETRIES: int = 2
 _PLACEHOLDER_KEY = "your_google_ai_studio_api_key_here"
 
 
+_GROQ_PLACEHOLDER_KEY = "your_groq_api_key_here"
+
+
+def _is_placeholder_key(value: str) -> bool:
+    """Return True if an API key is empty or looks like an unreplaced template placeholder."""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return True
+    lowered = cleaned.lower()
+    return (
+        cleaned in (_PLACEHOLDER_KEY, _GROQ_PLACEHOLDER_KEY)
+        or lowered.startswith(("your_", "paste_your_"))
+        or cleaned.endswith("...")
+    )
+
+
 def _resolve_google_api_key() -> str:
     """Return active Gemini API key from ContextVar override or environment."""
     session_key = (override_google_api_key.get() or "").strip()
-    if session_key:
+    if session_key and not _is_placeholder_key(session_key):
         return session_key
     env_key = os.getenv("GOOGLE_API_KEY", "").strip()
-    if env_key == _PLACEHOLDER_KEY:
+    if _is_placeholder_key(env_key):
         return ""
     return env_key
-
-
-_GROQ_PLACEHOLDER_KEY = "your_groq_api_key_here"
 
 
 def is_host_api_key_configured(provider: str | None = None) -> bool:
     """Return True if the active provider has a non-placeholder host API key."""
     active = (provider or os.getenv("LLM_PROVIDER", "gemini")).strip().lower()
     if active == "gemini":
-        env_key = os.getenv("GOOGLE_API_KEY", "").strip()
-        return bool(env_key and env_key != _PLACEHOLDER_KEY)
+        return not _is_placeholder_key(os.getenv("GOOGLE_API_KEY", ""))
     if active == "groq":
-        env_key = os.getenv("GROQ_API_KEY", "").strip()
-        return bool(env_key and env_key != _GROQ_PLACEHOLDER_KEY)
+        return not _is_placeholder_key(os.getenv("GROQ_API_KEY", ""))
     return False
 
 
@@ -73,7 +84,7 @@ def _build_groq_llm(temperature: float = 0.0) -> BaseChatModel:
     from langchain_groq import ChatGroq
 
     api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if not api_key or api_key == _GROQ_PLACEHOLDER_KEY:
+    if _is_placeholder_key(api_key):
         raise ValueError(
             "GROQ_API_KEY is missing. Set it in `.env` or switch LLM_PROVIDER."
         )
@@ -151,47 +162,100 @@ _GEMINI_FALLBACK_ORDER: tuple[str, ...] = (
 )
 
 
+def is_auth_or_client_error(exc: Exception) -> bool:
+    """Return True for credential or invalid-request errors that retries cannot fix."""
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if status in (400, 401, 403):
+        return True
+    detail = f"{type(exc).__name__}: {exc}".lower()
+    return any(
+        marker in detail
+        for marker in (
+            "api_key_invalid",
+            "api key not valid",
+            "invalid api key",
+            "invalid_argument",
+            "authenticationerror",
+            "permissiondenied",
+            "unauthorized",
+            "error code: 401",
+            "error code: 403",
+            "400 invalid_argument",
+        )
+    )
+
+
 def invoke_structured(llm: BaseChatModel, schema: type, messages: list[object]):
-    """Invoke `.with_structured_output(schema)` with multi-model & Groq failover.
+    """Invoke `.with_structured_output(schema)` with selective multi-model & Groq failover.
 
-    If `LLM_PROVIDER=gemini` and the primary model hits a transient 503/504
-    demand spike or rate limit, LangChain's `.with_fallbacks()` walks through
-    distinct backup Gemini models (`GEMINI_FALLBACK_MODEL` + `_GEMINI_FALLBACK_ORDER`)
-    and finally falls back to Groq (`openai/gpt-oss-120b`) when `GROQ_API_KEY` is configured.
+    - Transient errors (`429`, `503`, timeouts) walk through backup Gemini models
+      and optionally fail over to Groq (`openai/gpt-oss-120b`).
+    - Auth/client errors (`400 API_KEY_INVALID`, `401`, `403`) skip redundant
+      same-provider retries, never spend host Groq quota to rescue a bad visitor
+      key, and report combined diagnostics if every attempt fails.
     """
-    primary = llm.with_structured_output(schema)
+    primary_runnable = llm.with_structured_output(schema)
 
-    if (
+    if not (
         isinstance(llm, BaseChatModel)
         and os.getenv("LLM_PROVIDER", "gemini").strip().lower() == "gemini"
     ):
-        primary_model = str(getattr(llm, "model", "")).removeprefix("models/")
-        env_fallback = os.getenv("GEMINI_FALLBACK_MODEL", "").strip().removeprefix("models/")
+        return primary_runnable.invoke(messages)
 
-        candidates: list[str] = []
-        for model_id in (env_fallback, *_GEMINI_FALLBACK_ORDER):
-            if model_id and model_id != primary_model and model_id not in candidates:
-                candidates.append(model_id)
+    primary_model = str(getattr(llm, "model", "")).removeprefix("models/") or "primary"
+    env_fallback = os.getenv("GEMINI_FALLBACK_MODEL", "").strip().removeprefix("models/")
 
-        backups: list[object] = []
-        api_key = _resolve_google_api_key()
-        if candidates and api_key:
-            from langchain_google_genai import ChatGoogleGenerativeAI
+    candidates: list[str] = []
+    for model_id in (env_fallback, *_GEMINI_FALLBACK_ORDER):
+        if model_id and model_id != primary_model and model_id not in candidates:
+            candidates.append(model_id)
 
-            backups.extend(
-                ChatGoogleGenerativeAI(
-                    model=model_id,
-                    google_api_key=api_key,
-                    timeout=20.0,
-                    max_retries=1,
-                ).with_structured_output(schema)
-                for model_id in candidates
+    attempts: list[tuple[str, object]] = [(f"gemini:{primary_model}", lambda: primary_runnable)]
+    api_key = _resolve_google_api_key()
+    if candidates and api_key:
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        for model_id in candidates:
+            attempts.append(
+                (
+                    f"gemini:{model_id}",
+                    lambda mid=model_id: ChatGoogleGenerativeAI(
+                        model=mid,
+                        google_api_key=api_key,
+                        timeout=20.0,
+                        max_retries=1,
+                    ).with_structured_output(schema),
+                )
             )
 
-        if _is_groq_failover_enabled():
-            backups.append(_build_groq_llm(temperature=0.0).with_structured_output(schema))
+    if _is_groq_failover_enabled():
+        attempts.append(
+            ("groq", lambda: _build_groq_llm(temperature=0.0).with_structured_output(schema))
+        )
 
-        if backups:
-            primary = primary.with_fallbacks(backups)
+    has_visitor_override = bool((override_google_api_key.get() or "").strip())
+    failures: list[str] = []
+    first_exc: Exception | None = None
+    skip_gemini_backups = False
 
-    return primary.invoke(messages)
+    for label, build_runnable in attempts:
+        if skip_gemini_backups and label.startswith("gemini:"):
+            continue
+
+        try:
+            runnable = build_runnable()
+            return runnable.invoke(messages)
+        except Exception as exc:
+            if first_exc is None:
+                first_exc = exc
+            failures.append(f"{label} -> {type(exc).__name__}: {str(exc)[:180]}")
+
+            if is_auth_or_client_error(exc) and label.startswith("gemini:"):
+                skip_gemini_backups = True
+                if has_visitor_override:
+                    # Do not fall back onto host Groq quota when a visitor supplied a bad key.
+                    raise
+
+    if len(failures) == 1 and first_exc is not None:
+        raise first_exc
+    raise RuntimeError("All LLM attempts failed: " + " | ".join(failures)) from first_exc
