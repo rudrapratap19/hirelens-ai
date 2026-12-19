@@ -206,9 +206,18 @@ $$\text{Score (\%)} = \text{round}\left(\frac{\sum_{c \in \text{active}} \overli
 
 ```text
 hirelens-ai/
-├── app.py                          # Streamlit web app, sidebar, streaming stepper, 5 result tabs
+├── api/
+│   └── index.py                    # FastAPI serverless entrypoint + SSE streaming (/api/*)
+├── public/
+│   ├── index.html                  # Vercel CDN static SPA shell
+│   ├── styles.css                  # Light-mode HireLens UI styles & animations
+│   └── app.js                      # SSE stepper, 5 tabs, interactive placeholders, downloads
+├── app.py                          # Optional Streamlit UI (run locally via `.[ui]`)
+├── vercel.json                     # Vercel function maxDuration=60 & /api/* rewrite rules
+├── .vercelignore                   # Keeps Vercel serverless bundle lean (excludes tests/caches)
 ├── pyproject.toml                  # Package metadata, dependencies, pytest & ruff configuration
-├── requirements.txt                # Runtime dependencies for Streamlit Community Cloud
+├── requirements.txt                # Lean Vercel FastAPI + LangGraph runtime dependencies
+├── requirements-streamlit.txt      # Extra Streamlit dependency for local/Streamlit Cloud UI
 ├── .python-version                 # Pins Python 3.13
 ├── .env.example                    # Safe environment variable template (copied to .env locally)
 ├── .gitignore                      # Excludes .env, .venv/, .streamlit/secrets.toml, caches
@@ -221,7 +230,7 @@ hirelens-ai/
 │   ├── config.py                   # LLM factory (Gemini + Groq), ContextVar override, failover logic
 │   ├── models.py                   # Pydantic v2 schemas & ReviewState TypedDict
 │   ├── graph.py                    # StateGraph topology, edges, conditional routers, runners
-│   ├── ui_helpers.py               # Pure UI formatters, SVG ring, stepper state, placeholder tools
+│   ├── ui_helpers.py               # Pure UI formatters, SVG ring, stepper state, error classifier
 │   ├── nodes/
 │   │   ├── parse_node.py           # Node 1: Resume structuring
 │   │   ├── match_node.py           # Node 2: Criteria grading + deterministic weighted score
@@ -235,6 +244,7 @@ hirelens-ai/
 │       ├── github_client.py        # Bounded httpx GitHub REST API client
 │       └── url_fetcher.py          # SSRF-guarded Drive resume & Job URL fetcher
 └── tests/
+    ├── test_api.py                 # FastAPI endpoints, SSE streaming & partial-error tests
     ├── test_config.py              # LLM factory, host key checks, ContextVar & Groq failover tests
     ├── test_eval_suite.py          # Fixture sanity & live calibration eval (`pytest -m eval`)
     ├── test_github_verifier.py     # GitHub client & inspect_github_node unit tests
@@ -255,7 +265,7 @@ git clone https://github.com/rudrapratap19/hirelens-ai.git
 cd hirelens-ai
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+pip install -e ".[dev,ui]"
 ```
 
 *(macOS / Linux equivalent: `source .venv/bin/activate` after creating `.venv`.)*
@@ -269,8 +279,12 @@ Edit `.env` and add at least one LLM key:
 - **Backup / Failover (Free Groq Cloud):** Get a key at https://console.groq.com/keys and set `GROQ_API_KEY=...`
 - *(Optional)* **GitHub Token:** Set a read-only `GITHUB_TOKEN=...` to raise GitHub API limits from `60/hr` to `5,000/hr`.
 
-### 3. Run the Streamlit App
+### 3. Run Locally (FastAPI Vercel Preview OR Streamlit UI)
 ```powershell
+# Recommended: Vercel full-stack preview (FastAPI SSE + public/ static frontend)
+.\.venv\Scripts\python.exe -m uvicorn api.index:app --reload
+
+# Optional: Legacy Streamlit UI
 .\.venv\Scripts\streamlit.exe run app.py
 ```
 
@@ -315,7 +329,28 @@ try { $env:LLM_PROVIDER='groq'; .\.venv\Scripts\python.exe -m pytest -m eval -v 
 
 ---
 
-## Deploying to Streamlit Community Cloud
+## Deploying to Vercel (Recommended — FastAPI + CDN Frontend)
+
+1. Push your repository to GitHub (`.env`, `.venv/`, `tests/`, and `.streamlit/` are excluded by `.gitignore` and `.vercelignore`).
+2. Go to [vercel.com/new](https://vercel.com/new) → **Import Git Repository** (`rudrapratap19/hirelens-ai`).
+3. Leave **Framework Preset** as **Other** (Vercel automatically detects `public/` for static CDN hosting + `api/index.py` via `vercel.json` with `maxDuration: 60`).
+4. Under **Environment Variables**, add:
+   - `LLM_PROVIDER` = `gemini`
+   - `GOOGLE_API_KEY` = `AIza...`
+   - `GEMINI_FAST_MODEL` = `gemini-3.5-flash-lite`
+   - `GEMINI_REASONING_MODEL` = `gemini-3.6-flash`
+   - `GEMINI_FALLBACK_MODEL` = `gemini-3.5-flash-lite`
+   - `GROQ_API_KEY` = `gsk_...`
+   - `GROQ_MODEL` = `openai/gpt-oss-120b`
+   - `ENABLE_GROQ_FAILOVER` = `true`
+   - `GITHUB_TOKEN` = *(optional read-only token)*
+5. Click **Deploy**! Your live app serves `/` from Vercel's CDN and streams LangGraph updates via `/api/review/stream`.
+
+---
+
+## Deploying to Streamlit Community Cloud (Optional)
+
+*(Note: `requirements.txt` stays slim for Vercel; if deploying on Streamlit Community Cloud, install from `requirements-streamlit.txt`.)*
 
 1. Push your repository to GitHub (`.env`, `.venv/`, and `.streamlit/secrets.toml` are excluded by `.gitignore`).
 2. Create a new app on [share.streamlit.io](https://share.streamlit.io) pointing to **`app.py`** on branch **`main`**.

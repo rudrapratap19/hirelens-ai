@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HireLens AI — Resume &amp; GitHub Verifier</title>
+  <link
+    rel="icon"
+    href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔍</text></svg>"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Collapsible Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <span class="sidebar-brand">Controls &amp; Stack</span>
+        <button type="button" class="icon-btn" id="close-sidebar-btn" title="Collapse sidebar" aria-label="Collapse sidebar">«</button>
+      </div>
+
+      <section class="side-block">
+        <h3>Quick Demo</h3>
+        <button type="button" class="btn btn-secondary btn-full" id="load-demo-btn">
+          Load Sample Resume + JD
+        </button>
+      </section>
+
+      <hr class="side-divider" />
+
+      <section class="side-block">
+        <h3>API Key &amp; Quota</h3>
+        <label class="field-label" for="visitor-key-input">Your Gemini API Key (optional)</label>
+        <div class="password-wrap">
+          <input
+            type="password"
+            id="visitor-key-input"
+            class="text-input"
+            placeholder="AIza... (kept only in this browser tab)"
+            autocomplete="off"
+          />
+          <button type="button" class="eye-btn" id="toggle-key-vis" title="Show/Hide key" aria-label="Toggle API key visibility">👁</button>
+        </div>
+        <div class="quota-box" id="quota-box">Checking server status...</div>
+      </section>
+
+      <hr class="side-divider" />
+
+      <section class="side-block">
+        <h3>Active Stack</h3>
+        <div class="stack-caption" id="active-stack">Loading...</div>
+      </section>
+
+      <details class="side-expander">
+        <summary>How Deterministic Scoring Works</summary>
+        <div class="expander-body">
+          <p>The active LLM grades each requirement (<code>met = 1.0</code>, <code>partial = 0.5</code>, <code>missing = 0.0</code>) and Python computes the weighted percentage:</p>
+          <ul id="rubric-weights-list">
+            <li><code>must_have</code>: <strong>50%</strong></li>
+            <li><code>seniority</code>: <strong>25%</strong></li>
+            <li><code>nice_to_have</code>: <strong>15%</strong></li>
+            <li><code>domain</code>: <strong>10%</strong></li>
+          </ul>
+        </div>
+      </details>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <button type="button" class="open-sidebar-btn hidden" id="open-sidebar-btn" title="Open sidebar">☰ Controls</button>
+
+      <header class="hero-box">
+        <div class="hero-top">
+          <div>
+            <h1 class="hero-title">🔍 HireLens AI</h1>
+            <p class="hero-sub">
+              Multi-agent hiring panel &amp; GitHub cross-verifier: factual PDF parsing, deterministic
+              rubric scoring, skeptical critique, and zero-hallucination XYZ rewrites.
+            </p>
+          </div>
+          <span class="live-pill" id="hero-status-pill">Ready for Review</span>
+        </div>
+      </header>
+
+      <!-- Equal-Height Two-Column Input Workspace -->
+      <section class="input-grid">
+        <!-- Left Card: Candidate Resume -->
+        <div class="input-card">
+          <h2>1. Candidate Resume</h2>
+          <div class="segmented-bar" role="tablist" aria-label="Resume input method">
+            <button type="button" class="seg-btn active" data-mode="Upload PDF">Upload PDF</button>
+            <button type="button" class="seg-btn" data-mode="Drive Link">Drive Link</button>
+            <button type="button" class="seg-btn" data-mode="Paste Text">Paste Text</button>
+          </div>
+
+          <div class="mode-panel" id="panel-upload-pdf">
+            <label class="dropzone" for="pdf-file-input" id="pdf-dropzone">
+              <input type="file" id="pdf-file-input" accept=".pdf,application/pdf" class="sr-only" />
+              <span class="drop-title">Drop a text-based PDF here or <u>browse</u></span>
+              <span class="drop-sub">Max 5 MB · Preserves multi-column order &amp; hidden GitHub hyperlinks</span>
+            </label>
+            <div id="upload-status-area"></div>
+            <p class="muted-caption" id="upload-hint">
+              Drop a text-based PDF here, or switch to <strong>Drive Link</strong> / <strong>Paste Text</strong> or click <strong>Load Sample Resume + JD</strong> in the sidebar.
+            </p>
+          </div>
+
+          <div class="mode-panel hidden" id="panel-drive-link">
+            <label class="field-label" for="drive-url-input">Google Drive / Docs PDF Link</label>
+            <div class="inline-fetch-row">
+              <input
+                type="url"
+                id="drive-url-input"
+                class="text-input"
+                placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+              />
+              <button type="button" class="btn btn-secondary" id="fetch-drive-btn">Fetch PDF</button>
+            </div>
+            <div id="drive-status-area"></div>
+            <p class="muted-caption" id="drive-hint">
+              Share your Drive file or Google Doc as <strong>Anyone with the link can view</strong>, paste the link above, and click <strong>Fetch PDF</strong>.
+            </p>
+          </div>
+
+          <div class="mode-panel hidden" id="panel-paste-text">
+            <textarea
+              id="resume-text-input"
+              class="text-area resume-area"
+              placeholder="Paste candidate resume text here..."
+            ></textarea>
+          </div>
+        </div>
+
+        <!-- Right Card: Target Role & GitHub -->
+        <div class="input-card">
+          <h2>2. Target Role &amp; GitHub</h2>
+          <label class="field-label" for="jd-url-input">Job Posting URL (optional)</label>
+          <div class="inline-fetch-row">
+            <input
+              type="url"
+              id="jd-url-input"
+              class="text-input"
+              placeholder="https://boards.greenhouse.io/... or company careers URL"
+            />
+            <button type="button" class="btn btn-secondary" id="fetch-jd-btn">Fetch JD</button>
+          </div>
+          <div id="jd-fetch-status"></div>
+
+          <label class="field-label" for="jd-input">Target Job Description</label>
+          <textarea
+            id="jd-input"
+            class="text-area jd-area"
+            placeholder="Paste the job description requirements here, or fetch from a link above..."
+          ></textarea>
+
+          <label class="field-label" for="github-input">GitHub Username (optional)</label>
+          <input
+            type="text"
+            id="github-input"
+            class="text-input"
+            placeholder="e.g., octocat (auto-filled from PDF if detected)"
+          />
+        </div>
+      </section>
+
+      <!-- Action Row -->
+      <section class="action-row" id="action-row">
+        <button type="button" class="btn btn-primary btn-run" id="run-review-btn">
+          🚀 Run HireLens Review
+        </button>
+        <button type="button" class="btn btn-secondary btn-reset hidden" id="new-review-btn">
+          ↺ New Review
+        </button>
+      </section>
+
+      <!-- Notices / Errors / Stepper / Skeleton -->
+      <div id="run-alert-area"></div>
+      <div id="stepper-slot"></div>
+      <div id="skeleton-slot"></div>
+
+      <!-- Empty State Guide Cards -->
+      <section class="guide-grid" id="empty-guide">
+        <div class="guide-card">
+          <div class="guide-step">Step 1 · Deterministic Match</div>
+          <div class="guide-title">Weighted JD Rubric</div>
+          <div class="guide-desc">Grades each requirement with evidence and computes exact weighted math in Python.</div>
+        </div>
+        <div class="guide-card">
+          <div class="guide-step">Step 2 · Real Evidence</div>
+          <div class="guide-title">GitHub + Skeptical Critique</div>
+          <div class="guide-desc">Cross-checks public repos, flags vague claims, and drafts 5 tailored interview questions.</div>
+        </div>
+        <div class="guide-card">
+          <div class="guide-step">Step 3 · Zero Hallucinations</div>
+          <div class="guide-title">Guarded XYZ Rewrites</div>
+          <div class="guide-desc">Rewrites bullets into XYZ format using [placeholders]—verified by a Python guardrail loop.</div>
+        </div>
+      </section>
+
+      <!-- Results Dashboard -->
+      <section id="results-dashboard" class="hidden">
+        <div id="partial-warning-slot"></div>
+        <div class="kpi-grid" id="kpi-grid"></div>
+
+        <div class="tabs-bar" role="tablist" aria-label="Review results">
+          <button type="button" class="tab-btn active" data-tab="scorecard">📊 Scorecard</button>
+          <button type="button" class="tab-btn" data-tab="manager">🧐 Hiring Manager</button>
+          <button type="button" class="tab-btn" data-tab="rewriter">✍️ XYZ Rewriter</button>
+          <button type="button" class="tab-btn" data-tab="github">🐙 GitHub Verifier</button>
+          <button type="button" class="tab-btn" data-tab="export">📄 Report &amp; Export</button>
+        </div>
+
+        <div class="tab-panel" id="tab-scorecard"></div>
+        <div class="tab-panel hidden" id="tab-manager"></div>
+        <div class="tab-panel hidden" id="tab-rewriter"></div>
+        <div class="tab-panel hidden" id="tab-github"></div>
+        <div class="tab-panel hidden" id="tab-export"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

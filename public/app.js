@@ -1,0 +1,991 @@
+/* HireLens AI — Vercel Static CDN Frontend (SSE + Interactive Dashboard) */
+
+const PIPELINE_STAGES = [
+  ["parse_resume", "Parse"],
+  ["match_jd", "JD Match"],
+  ["github_branch", "GitHub"],
+  ["hiring_manager", "Manager"],
+  ["rewrite_coach", "Rewriter"],
+  ["guardrail_check", "Guardrail"],
+  ["compile_report", "Compile"],
+];
+
+const PLACEHOLDER_RE = /\[[^\]]+\]/g;
+
+const state = {
+  health: null,
+  inputMode: "Upload PDF",
+  uploadExtraction: null,
+  driveExtraction: null,
+  reviewResult: null,
+  categoryBreakdown: [],
+  elapsed: 0,
+  provider: "gemini",
+  partialNotice: null,
+  scorecardFilter: "All",
+  selectedQ: 1,
+  practiceNotes: {},
+  placeholderValues: {},
+  activeTab: "scorecard",
+  isRunning: false,
+  hostRunsUsed: Number(sessionStorage.getItem("hirelens_host_runs") || "0"),
+};
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function showToast(message) {
+  const toast = document.getElementById("toast");
+  toast.textContent = message;
+  toast.classList.remove("hidden");
+  window.clearTimeout(showToast._timer);
+  showToast._timer = window.setTimeout(() => toast.classList.add("hidden"), 3500);
+}
+
+function extractPlaceholders(text) {
+  const seen = new Set();
+  const matches = String(text || "").match(PLACEHOLDER_RE) || [];
+  const out = [];
+  for (const m of matches) {
+    if (!seen.has(m)) {
+      seen.add(m);
+      out.push(m);
+    }
+  }
+  return out;
+}
+
+function applyPlaceholders(text, replacements) {
+  let out = String(text || "");
+  for (const [ph, val] of Object.entries(replacements || {})) {
+    const cleaned = String(val || "").trim();
+    if (cleaned) {
+      out = out.split(ph).join(cleaned);
+    }
+  }
+  return out;
+}
+
+function getActiveResumeInput() {
+  if (state.inputMode === "Upload PDF") {
+    return {
+      text: state.uploadExtraction?.raw_text || "",
+      links: state.uploadExtraction?.extracted_links || [],
+    };
+  }
+  if (state.inputMode === "Drive Link") {
+    return {
+      text: state.driveExtraction?.raw_text || "",
+      links: state.driveExtraction?.extracted_links || [],
+    };
+  }
+  return {
+    text: document.getElementById("resume-text-input").value || "",
+    links: [],
+  };
+}
+
+function renderQuotaAndStack() {
+  const health = state.health;
+  if (!health) return;
+
+  const visitorKey = (document.getElementById("visitor-key-input").value || "").trim();
+  const quotaBox = document.getElementById("quota-box");
+  const provider = health.provider || "gemini";
+
+  if (visitorKey && provider === "gemini") {
+    quotaBox.className = "quota-box success";
+    quotaBox.textContent = "Using your session Gemini key.";
+  } else if (health.host_key_configured) {
+    const left = Math.max(0, (health.max_host_runs || 5) - state.hostRunsUsed);
+    quotaBox.className = "quota-box";
+    quotaBox.innerHTML = `Host key active — <strong>${left}/${health.max_host_runs || 5}</strong> runs left.`;
+  } else if (provider === "groq") {
+    quotaBox.className = "quota-box warn";
+    quotaBox.textContent = "No host GROQ_API_KEY configured in Vercel Env.";
+  } else {
+    quotaBox.className = "quota-box warn";
+    quotaBox.textContent = "No host Gemini key found. Paste a free Google AI Studio key above.";
+  }
+
+  const models = health.models || {};
+  let modelLines = "";
+  if (provider === "groq") {
+    modelLines = `<div><strong>Model:</strong> <code>${escapeHtml(models.model || "openai/gpt-oss-120b")}</code></div>`;
+  } else {
+    const failoverLabel = health.failover_ready
+      ? `Groq (<code>${escapeHtml(models.failover_model || "openai/gpt-oss-120b")}</code>)`
+      : "Gemini-only";
+    modelLines = `
+      <div><strong>Fast:</strong> <code>${escapeHtml(models.fast || "gemini-3.5-flash-lite")}</code></div>
+      <div><strong>Reasoning:</strong> <code>${escapeHtml(models.reasoning || "gemini-3.6-flash")}</code></div>
+      <div><strong>Failover:</strong> ${failoverLabel}</div>
+    `;
+  }
+  const ghRate = health.github_token_configured ? "Token (5,000/hr)" : "Public (60/hr)";
+  document.getElementById("active-stack").innerHTML = `
+    <div><strong>Provider:</strong> <code>${escapeHtml(provider)}</code></div>
+    ${modelLines}
+    <div><strong>GitHub:</strong> <code>${escapeHtml(ghRate)}</code></div>
+  `;
+
+  if (health.rubric_weights) {
+    const list = document.getElementById("rubric-weights-list");
+    list.innerHTML = Object.entries(health.rubric_weights)
+      .map(([k, w]) => `<li><code>${escapeHtml(k)}</code>: <strong>${Math.round(w * 100)}%</strong></li>`)
+      .join("");
+  }
+}
+
+async function loadHealth() {
+  try {
+    const res = await fetch("/api/health");
+    if (!res.ok) throw new Error("Health check failed");
+    state.health = await res.json();
+    state.provider = state.health.provider || "gemini";
+    renderQuotaAndStack();
+  } catch {
+    document.getElementById("quota-box").textContent = "Could not reach /api/health.";
+  }
+}
+
+function renderPdfReadyBanner(containerId, hintId, pdfRes) {
+  const container = document.getElementById(containerId);
+  const hint = document.getElementById(hintId);
+  if (!pdfRes) {
+    container.innerHTML = "";
+    hint.classList.remove("hidden");
+    return;
+  }
+  hint.classList.add("hidden");
+  const ghLabel = pdfRes.detected_github_username || "none detected";
+  const preview = (pdfRes.raw_text || "").slice(0, 2500);
+  container.innerHTML = `
+    <div class="alert alert-success" style="margin-top:0.5rem;margin-bottom:0.35rem;">
+      PDF Ready ✓ · <strong>${Number(pdfRes.page_count || 1)}</strong> page(s) ·
+      <strong>${(pdfRes.extracted_links || []).length}</strong> link(s) ·
+      GitHub: <code>${escapeHtml(ghLabel)}</code>
+    </div>
+    <div class="preview-box">${escapeHtml(preview)}</div>
+  `;
+}
+
+async function handlePdfUpload(file) {
+  if (!file) return;
+  const statusArea = document.getElementById("upload-status-area");
+  statusArea.innerHTML = `<div class="muted-caption">Parsing PDF...</div>`;
+  const form = new FormData();
+  form.append("file", file);
+
+  try {
+    const res = await fetch("/api/parse-pdf", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not read PDF.");
+
+    state.uploadExtraction = data;
+    renderPdfReadyBanner("upload-status-area", "upload-hint", data);
+    const ghInput = document.getElementById("github-input");
+    if (data.detected_github_username && !ghInput.value.trim()) {
+      ghInput.value = data.detected_github_username;
+    }
+  } catch (err) {
+    state.uploadExtraction = null;
+    document.getElementById("upload-hint").classList.add("hidden");
+    statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">Could not read PDF: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function handleFetchDrive() {
+  const url = (document.getElementById("drive-url-input").value || "").trim();
+  const statusArea = document.getElementById("drive-status-area");
+  const btn = document.getElementById("fetch-drive-btn");
+  btn.disabled = true;
+  statusArea.innerHTML = `<div class="muted-caption">Downloading &amp; parsing resume PDF...</div>`;
+
+  try {
+    const res = await fetch("/api/fetch-drive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not extract resume PDF.");
+
+    state.driveExtraction = data;
+    renderPdfReadyBanner("drive-status-area", "drive-hint", data);
+    const ghInput = document.getElementById("github-input");
+    if (data.detected_github_username && !ghInput.value.trim()) {
+      ghInput.value = data.detected_github_username;
+    }
+  } catch (err) {
+    state.driveExtraction = null;
+    document.getElementById("drive-hint").classList.add("hidden");
+    statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">${escapeHtml(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function handleFetchJd() {
+  const url = (document.getElementById("jd-url-input").value || "").trim();
+  const statusEl = document.getElementById("jd-fetch-status");
+  const btn = document.getElementById("fetch-jd-btn");
+  btn.disabled = true;
+  statusEl.innerHTML = `<div class="muted-caption">Fetching job description...</div>`;
+
+  try {
+    const res = await fetch("/api/fetch-jd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not extract job text.");
+
+    document.getElementById("jd-input").value = data.text || "";
+    const methodLabel =
+      data.extraction_method === "jsonld" ? "structured JobPosting JSON-LD" : "cleaned webpage text";
+    statusEl.innerHTML = `<div class="muted-caption">Fetched via ${methodLabel} (${(data.text || "").length.toLocaleString()} chars) — review or edit below.</div>`;
+  } catch (err) {
+    statusEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderStepper(stage) {
+  const completed = new Set(stage.completed || []);
+  const skipped = new Set(stage.skipped || []);
+  const active = new Set(stage.active || []);
+  const failed = new Set(stage.failed || []);
+  const notes = stage.node_notes || {};
+  const durations = stage.node_durations || {};
+  const retryCount = Number(stage.retry_count || 0);
+  const pct = Number(stage.progress_pct || 0);
+  const elapsed = Number(stage.elapsed || 0);
+
+  let statusLabel = "Executing LangGraph nodes";
+  if (failed.size > 0) statusLabel = "Pipeline stopped on error";
+  else if (completed.size + skipped.size >= PIPELINE_STAGES.length && active.size === 0) {
+    statusLabel = "Pipeline complete";
+  }
+
+  const cardsHtml = PIPELINE_STAGES.map(([key, title], idx) => {
+    let cls = "is-pending";
+    let icon = `<span class="step-num">${idx + 1}</span>`;
+    let sub = "Queued";
+
+    if (failed.has(key)) {
+      cls = "is-failed";
+      icon = `<span class="step-fail">✗</span>`;
+      sub = "Failed";
+    } else if (active.has(key)) {
+      cls = "is-active";
+      icon = `<span class="step-dot"></span>`;
+      sub = key === "rewrite_coach" && retryCount >= 1 ? "Retry #2..." : "Running...";
+    } else if (completed.has(key)) {
+      cls = "is-done";
+      icon = `<span class="step-check">✓</span>`;
+      const dur = durations[key];
+      sub = dur !== undefined ? `${notes[key] || "Done"} · ${Number(dur).toFixed(1)}s` : (notes[key] || "Done");
+    } else if (skipped.has(key)) {
+      cls = "is-skipped";
+      icon = `<span class="step-skip">—</span>`;
+      sub = "Skipped";
+    }
+
+    const retryBadge = key === "rewrite_coach" && retryCount > 1 ? `<span class="retry-pill">Retry</span>` : "";
+    return `
+      <div class="step-card ${cls}">
+        <div class="step-head">${icon}<span class="step-title">${escapeHtml(title)}</span>${retryBadge}</div>
+        <div class="step-sub">${escapeHtml(sub)}</div>
+      </div>
+    `;
+  }).join("");
+
+  document.getElementById("stepper-slot").innerHTML = `
+    <div class="stepper-wrap">
+      <div class="stepper-top">
+        <div class="stepper-status">${escapeHtml(statusLabel)}</div>
+        <div class="stepper-meta">${pct}% · ${elapsed.toFixed(1)}s</div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" style="width:${pct}%;"></div></div>
+      <div class="steps-grid">${cardsHtml}</div>
+    </div>
+  `;
+}
+
+function renderScoreRingHtml(scorePct) {
+  const clamped = Math.max(0, Math.min(100, Number(scorePct || 0)));
+  let color = "#DC2626";
+  let band = "Major Gaps";
+  if (clamped >= 75) {
+    color = "#059669";
+    band = "Strong Fit";
+  } else if (clamped >= 50) {
+    color = "#D97706";
+    band = "Moderate Fit";
+  }
+  const circ = 2 * Math.PI * 50;
+  const offset = circ * (1 - clamped / 100);
+  return `
+    <div class="ring-card">
+      <svg class="ring-svg" viewBox="0 0 120 120">
+        <circle class="ring-bg" cx="60" cy="60" r="50"></circle>
+        <circle class="ring-fg" cx="60" cy="60" r="50" stroke="${color}"
+          stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"></circle>
+      </svg>
+      <div>
+        <div class="ring-title">JD Match Score</div>
+        <div class="ring-val">${clamped.toFixed(1)}%</div>
+        <div class="ring-sub" style="color:${color};">${band}</div>
+      </div>
+    </div>
+  `;
+}
+
+function renderScorecardTab() {
+  const panel = document.getElementById("tab-scorecard");
+  const match = state.reviewResult?.match_report;
+  if (!match) {
+    panel.innerHTML = `<div class="alert alert-warning">No match evaluation available.</div>`;
+    return;
+  }
+
+  const barsHtml = (state.categoryBreakdown || [])
+    .map((item) => {
+      const pct = Number(item.score_pct || 0);
+      const color = pct >= 75 ? "#059669" : pct >= 50 ? "#D97706" : "#DC2626";
+      return `
+        <div class="cat-row">
+          <div class="cat-top">
+            <span class="cat-name">${escapeHtml(item.label)} (${item.weight_pct}% weight · ${item.count} req)</span>
+            <span class="cat-val" style="color:${color};">${pct.toFixed(0)}%</span>
+          </div>
+          <div class="cat-track"><div class="cat-fill" style="width:${pct.toFixed(1)}%;background:${color};"></div></div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const filter = state.scorecardFilter.toLowerCase();
+  const criteria = (match.criteria || []).filter((c) => filter === "all" || c.status === filter);
+  const evidenceHtml = criteria.length
+    ? criteria
+        .map((c) => {
+          const pillCls = c.status === "met" ? "pill-met" : c.status === "partial" ? "pill-partial" : "pill-missing";
+          return `
+            <div class="evidence-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.35rem;">
+                <strong>${escapeHtml(c.requirement)}</strong>
+                <span class="status-pill ${pillCls}">${escapeHtml(c.status.toUpperCase())}</span>
+              </div>
+              <div style="font-size:0.78rem;color:#64748B;margin-bottom:0.25rem;">Category: <code>${escapeHtml(c.category)}</code></div>
+              <div style="font-size:0.85rem;color:#334155;">Evidence: ${escapeHtml(c.evidence)}</div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="muted-caption">No requirements match the '${escapeHtml(state.scorecardFilter)}' filter.</div>`;
+
+  const filterButtons = ["All", "Met", "Partial", "Missing"]
+    .map(
+      (opt) =>
+        `<button type="button" class="seg-btn ${state.scorecardFilter === opt ? "active" : ""}" data-score-filter="${opt}">${opt}</button>`
+    )
+    .join("");
+
+  panel.innerHTML = `
+    <p style="margin-top:0;">${escapeHtml(match.summary)}</p>
+    ${barsHtml ? `<h4 style="margin-bottom:0.35rem;">Category Breakdown</h4><div class="cat-list">${barsHtml}</div>` : ""}
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.65rem;">
+      <h4 style="margin:0;">Requirement Evidence</h4>
+      <div class="segmented-bar">${filterButtons}</div>
+    </div>
+    <div class="scroll-panel">${evidenceHtml}</div>
+  `;
+
+  panel.querySelectorAll("[data-score-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.scorecardFilter = btn.dataset.scoreFilter;
+      renderScorecardTab();
+    });
+  });
+}
+
+function renderManagerTab() {
+  const panel = document.getElementById("tab-manager");
+  const critique = state.reviewResult?.critique;
+  if (!critique) {
+    panel.innerHTML = `<div class="alert alert-warning">Hiring manager critique was not completed.</div>`;
+    return;
+  }
+
+  const renderBullets = (title, items) => {
+    const body = (items || []).length
+      ? `<ul style="margin:0 0 0 1.1rem;padding:0;font-size:0.86rem;">${items.map((x) => `<li style="margin-bottom:0.35rem;">${escapeHtml(x)}</li>`).join("")}</ul>`
+      : `<div class="muted-caption">None flagged.</div>`;
+    return `<div class="sub-box"><h4>${title}</h4>${body}</div>`;
+  };
+
+  const questions = critique.interview_questions || [];
+  let qSection = `<div class="muted-caption">No interview questions generated.</div>`;
+  if (questions.length > 0) {
+    if (state.selectedQ > questions.length) state.selectedQ = 1;
+    const pills = questions
+      .map(
+        (_, i) =>
+          `<button type="button" class="seg-btn ${state.selectedQ === i + 1 ? "active" : ""}" data-q-idx="${i + 1}">Q${i + 1}</button>`
+      )
+      .join("");
+    const qText = questions[state.selectedQ - 1];
+    const currentNote = state.practiceNotes[state.selectedQ] || "";
+    qSection = `
+      <div class="segmented-bar" style="margin-bottom:0.7rem;">${pills}</div>
+      <div class="alert" style="background:#EEF2FF;border-color:#C7D2FE;color:#1E1B4B;">
+        <strong>Q${state.selectedQ}:</strong> ${escapeHtml(qText)}
+      </div>
+      <label class="field-label" for="practice-note-input">Draft your practice answer for Q${state.selectedQ}</label>
+      <textarea id="practice-note-input" class="text-area" style="height:105px;" placeholder="Outline your Situation, Task, Action, Result (STAR) metrics...">${escapeHtml(currentNote)}</textarea>
+    `;
+  }
+
+  panel.innerHTML = `
+    <div class="three-col">
+      ${renderBullets("Vague Bullets", critique.vague_bullets)}
+      ${renderBullets("Missing Metrics", critique.missing_metrics)}
+      ${renderBullets("Red Flags", critique.red_flags)}
+    </div>
+    <h4 style="margin:0 0 0.5rem 0;">Tailored Technical Interview Prep</h4>
+    ${qSection}
+  `;
+
+  panel.querySelectorAll("[data-q-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.selectedQ = Number(btn.dataset.qIdx);
+      renderManagerTab();
+    });
+  });
+
+  const noteInput = document.getElementById("practice-note-input");
+  if (noteInput) {
+    noteInput.addEventListener("input", () => {
+      state.practiceNotes[state.selectedQ] = noteInput.value;
+    });
+  }
+}
+
+function getCustomizedBullets() {
+  const rewrites = state.reviewResult?.rewrites || [];
+  return rewrites.map((item, idx) => {
+    const phs = extractPlaceholders(item.rewritten_xyz);
+    const vals = state.placeholderValues[idx] || {};
+    const customized = applyPlaceholders(item.rewritten_xyz, vals);
+    const remaining = extractPlaceholders(customized);
+    return {
+      original: item.original_bullet,
+      customized,
+      ready: remaining.length === 0,
+      remaining,
+      placeholders: phs,
+      missing_info_prompt: item.missing_info_prompt,
+    };
+  });
+}
+
+function renderRewriterTab() {
+  const panel = document.getElementById("tab-rewriter");
+  const rewrites = state.reviewResult?.rewrites || [];
+  if (!rewrites.length) {
+    panel.innerHTML = `<div class="alert alert-warning">No rewritten bullets available.</div>`;
+    return;
+  }
+
+  const guardOk = state.reviewResult?.guardrail_passed !== false;
+  const attempts = Number(state.reviewResult?.rewrite_attempts || 1);
+  const banner = guardOk
+    ? `<div class="alert alert-success">Anti-Hallucination Guardrail PASSED (${attempts} attempt(s)) — zero fabricated numbers.</div>`
+    : `<div class="alert alert-warning">Guardrail warning after ${attempts} attempts — verify all numeric claims carefully.</div>`;
+
+  const cardsHtml = rewrites
+    .map((item, idx) => {
+      const phs = extractPlaceholders(item.rewritten_xyz);
+      const vals = state.placeholderValues[idx] || {};
+      const customized = applyPlaceholders(item.rewritten_xyz, vals);
+      const remaining = extractPlaceholders(customized);
+      const statusHtml = remaining.length
+        ? `<div class="alert alert-warning" style="margin-top:0.5rem;">Remaining placeholders: <code>${escapeHtml(remaining.join(", "))}</code></div>`
+        : `<div class="alert alert-success" style="margin-top:0.5rem;">All placeholders filled — bullet ready for your resume!</div>`;
+
+      const phInputs = phs.length
+        ? `<div class="two-col" style="margin-top:0.55rem;">${phs
+            .map(
+              (ph) => `
+              <div>
+                <label class="field-label">Replace ${escapeHtml(ph)}</label>
+                <input type="text" class="text-input ph-input" data-rw-idx="${idx}" data-ph="${escapeHtml(ph)}" value="${escapeHtml(vals[ph] || "")}" placeholder="Real metric for ${escapeHtml(ph)}" />
+              </div>`
+            )
+            .join("")}</div>`
+        : "";
+
+      return `
+        <div class="rewrite-card">
+          <div style="font-weight:700;margin-bottom:0.45rem;">Bullet ${idx + 1}</div>
+          <div class="two-col">
+            <div>
+              <div class="field-label">Original</div>
+              <div style="font-size:0.86rem;color:#334155;">${escapeHtml(item.original_bullet)}</div>
+            </div>
+            <div>
+              <div class="field-label">XYZ Rewrite (Live Preview)</div>
+              <div class="alert alert-success" id="rw-preview-${idx}" style="margin:0;font-size:0.86rem;">${escapeHtml(customized)}</div>
+            </div>
+          </div>
+          <div class="muted-caption" style="margin-top:0.45rem;"><strong>Metric Needed:</strong> ${escapeHtml(item.missing_info_prompt)}</div>
+          ${phInputs}
+          <div id="rw-status-${idx}">${statusHtml}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  panel.innerHTML = `${banner}<div class="scroll-panel">${cardsHtml}</div>`;
+
+  panel.querySelectorAll(".ph-input").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const idx = Number(inp.dataset.rwIdx);
+      const ph = inp.dataset.ph;
+      if (!state.placeholderValues[idx]) state.placeholderValues[idx] = {};
+      state.placeholderValues[idx][ph] = inp.value;
+
+      const customized = applyPlaceholders(rewrites[idx].rewritten_xyz, state.placeholderValues[idx]);
+      document.getElementById(`rw-preview-${idx}`).textContent = customized;
+      const rem = extractPlaceholders(customized);
+      document.getElementById(`rw-status-${idx}`).innerHTML = rem.length
+        ? `<div class="alert alert-warning" style="margin-top:0.5rem;">Remaining placeholders: <code>${escapeHtml(rem.join(", "))}</code></div>`
+        : `<div class="alert alert-success" style="margin-top:0.5rem;">All placeholders filled — bullet ready for your resume!</div>`;
+    });
+  });
+}
+
+function renderGithubTab() {
+  const panel = document.getElementById("tab-github");
+  const gh = state.reviewResult?.github_report;
+  if (!gh) {
+    panel.innerHTML = `<div class="alert" style="background:#EEF2FF;border-color:#C7D2FE;color:#3730A3;">No GitHub username was provided or detected on the resume.</div>`;
+    return;
+  }
+
+  const reposHtml = (gh.analyzed_repos || []).length
+    ? (gh.analyzed_repos || []).map((r) => `<span class="repo-chip">${escapeHtml(r)}</span>`).join("")
+    : `<span class="muted-caption">None</span>`;
+
+  const renderList = (title, items, emptyMsg) => {
+    const body = (items || []).length
+      ? `<ul style="margin:0 0 0 1.1rem;padding:0;font-size:0.86rem;">${items.map((x) => `<li style="margin-bottom:0.35rem;">${escapeHtml(x)}</li>`).join("")}</ul>`
+      : `<div class="muted-caption">${escapeHtml(emptyMsg)}</div>`;
+    return `<div class="sub-box"><h4>${title}</h4>${body}</div>`;
+  };
+
+  panel.innerHTML = `
+    <div style="margin-bottom:0.8rem;">
+      <strong>Username:</strong> <code>${escapeHtml(gh.username)}</code>
+      <div style="margin-top:0.4rem;">${reposHtml}</div>
+    </div>
+    <div class="three-col">
+      ${renderList("Verified Skills", gh.verified_skills, "None verified in public repos.")}
+      ${renderList("Undersold Projects", gh.undersold_projects, "None detected.")}
+      ${renderList("Inconsistencies / Notes", gh.inconsistencies, "No inconsistencies flagged.")}
+    </div>
+  `;
+}
+
+function downloadBlob(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function buildCustomizedNotesMarkdown() {
+  const lines = ["# HireLens AI — Customized Bullets & Interview Prep", "", "## Customized XYZ Resume Bullets", ""];
+  const bullets = getCustomizedBullets();
+  if (bullets.length) {
+    bullets.forEach((b, i) => {
+      lines.push(`### Bullet ${i + 1} (${b.ready ? "Ready" : "Draft"})`);
+      lines.push(`- **Original:** ${b.original}`);
+      lines.push(`- **Customized XYZ:** ${b.customized}`);
+      lines.push("");
+    });
+  } else {
+    lines.push("_No rewritten bullets available._", "");
+  }
+
+  lines.push("## Tailored Technical Interview Prep Notes", "");
+  const questions = state.reviewResult?.critique?.interview_questions || [];
+  if (questions.length) {
+    questions.forEach((q, i) => {
+      const note = (state.practiceNotes[i + 1] || "").trim() || "_No practice answer drafted yet._";
+      lines.push(`### Q${i + 1}: ${q}`, note, "");
+    });
+  } else {
+    lines.push("_No interview questions available._", "");
+  }
+  return lines.join("\n").trim() + "\n";
+}
+
+function renderExportTab() {
+  const panel = document.getElementById("tab-export");
+  const finalMd = state.reviewResult?.final_markdown || "_Report markdown unavailable._";
+  panel.innerHTML = `
+    <div style="display:flex;gap:0.7rem;flex-wrap:wrap;margin-bottom:0.85rem;">
+      <button type="button" class="btn btn-secondary" id="dl-md-btn">⬇️ Report (.md)</button>
+      <button type="button" class="btn btn-secondary" id="dl-json-btn">⬇️ Structured Data (.json)</button>
+      <button type="button" class="btn btn-secondary" id="dl-notes-btn">⬇️ My Bullets &amp; Prep (.md)</button>
+    </div>
+    <div class="preview-box" style="height:330px;">${escapeHtml(finalMd)}</div>
+  `;
+
+  document.getElementById("dl-md-btn").addEventListener("click", () => {
+    downloadBlob("hirelens_review.md", finalMd, "text/markdown");
+  });
+  document.getElementById("dl-json-btn").addEventListener("click", () => {
+    downloadBlob("hirelens_review.json", JSON.stringify(state.reviewResult, null, 2), "application/json");
+  });
+  document.getElementById("dl-notes-btn").addEventListener("click", () => {
+    downloadBlob("hirelens_customized_notes.md", buildCustomizedNotesMarkdown(), "text/markdown");
+  });
+}
+
+function renderDashboard() {
+  const dash = document.getElementById("results-dashboard");
+  const guide = document.getElementById("empty-guide");
+  const pill = document.getElementById("hero-status-pill");
+  const resetBtn = document.getElementById("new-review-btn");
+
+  if (!state.reviewResult) {
+    dash.classList.add("hidden");
+    if (!state.isRunning) guide.classList.remove("hidden");
+    pill.textContent = "Ready for Review";
+    pill.classList.remove("ready");
+    resetBtn.classList.add("hidden");
+    return;
+  }
+
+  guide.classList.add("hidden");
+  dash.classList.remove("hidden");
+  pill.textContent = "Review Ready";
+  pill.classList.add("ready");
+  resetBtn.classList.remove("hidden");
+
+  const warnSlot = document.getElementById("partial-warning-slot");
+  warnSlot.innerHTML = state.partialNotice
+    ? `<div class="alert alert-warning">${escapeHtml(state.partialNotice)}</div>`
+    : "";
+
+  const match = state.reviewResult.match_report;
+  const ringHtml = match
+    ? renderScoreRingHtml(match.weighted_score_pct)
+    : `<div class="kpi-card"><div class="kpi-label">JD Match Score</div><div class="kpi-val">N/A</div></div>`;
+
+  let metVal = "N/A";
+  let metSub = "No criteria";
+  if (match && match.criteria) {
+    const met = match.criteria.filter((c) => c.status === "met").length;
+    const partial = match.criteria.filter((c) => c.status === "partial").length;
+    const total = match.criteria.length;
+    metVal = `${met} / ${total}`;
+    metSub = `${partial} partial · ${total - met - partial} missing`;
+  }
+
+  const guardOk = state.reviewResult.guardrail_passed !== false;
+  const guardColor = guardOk ? "#059669" : "#D97706";
+  const guardTxt = guardOk ? "Verified Clean" : "Check Warnings";
+  const attempts = Number(state.reviewResult.rewrite_attempts || 0);
+  const maxRetries = Number(state.health?.max_rewrite_retries || 2);
+
+  document.getElementById("kpi-grid").innerHTML = `
+    ${ringHtml}
+    <div class="kpi-card">
+      <div class="kpi-label">Requirements Met</div>
+      <div class="kpi-val">${escapeHtml(metVal)}</div>
+      <div class="kpi-sub">${escapeHtml(metSub)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Truthfulness Guardrail</div>
+      <div class="kpi-val" style="color:${guardColor};font-size:1.3rem;">${guardTxt}</div>
+      <div class="kpi-sub">${attempts}/${maxRetries} rewrite attempt(s)</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Pipeline Runtime</div>
+      <div class="kpi-val">${Number(state.elapsed || 0).toFixed(1)}s</div>
+      <div class="kpi-sub">Provider: ${escapeHtml(state.provider)}</div>
+    </div>
+  `;
+
+  renderScorecardTab();
+  renderManagerTab();
+  renderRewriterTab();
+  renderGithubTab();
+  renderExportTab();
+}
+
+function switchTab(tabName) {
+  state.activeTab = tabName;
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tabName);
+  });
+  ["scorecard", "manager", "rewriter", "github", "export"].forEach((name) => {
+    document.getElementById(`tab-${name}`).classList.toggle("hidden", name !== tabName);
+  });
+}
+
+function switchInputMode(mode) {
+  state.inputMode = mode;
+  document.querySelectorAll("[data-mode]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === mode);
+  });
+  document.getElementById("panel-upload-pdf").classList.toggle("hidden", mode !== "Upload PDF");
+  document.getElementById("panel-drive-link").classList.toggle("hidden", mode !== "Drive Link");
+  document.getElementById("panel-paste-text").classList.toggle("hidden", mode !== "Paste Text");
+}
+
+function resetReview() {
+  state.reviewResult = null;
+  state.categoryBreakdown = [];
+  state.elapsed = 0;
+  state.partialNotice = null;
+  state.scorecardFilter = "All";
+  state.selectedQ = 1;
+  state.practiceNotes = {};
+  state.placeholderValues = {};
+  document.getElementById("stepper-slot").innerHTML = "";
+  document.getElementById("run-alert-area").innerHTML = "";
+  renderDashboard();
+}
+
+async function handleLoadDemo() {
+  try {
+    const res = await fetch("/api/demo");
+    const data = await res.json();
+    switchInputMode("Paste Text");
+    document.getElementById("resume-text-input").value = data.resume_text || "";
+    document.getElementById("jd-input").value = data.job_description || "";
+    document.getElementById("github-input").value = data.github_username || "";
+    document.getElementById("drive-url-input").value = "";
+    document.getElementById("jd-url-input").value = "";
+    document.getElementById("jd-fetch-status").innerHTML = "";
+    document.getElementById("drive-status-area").innerHTML = "";
+    state.driveExtraction = null;
+    state.uploadExtraction = null;
+    state.partialNotice = null;
+    showToast("Sample resume & JD loaded!");
+  } catch {
+    showToast("Could not load sample preset.");
+  }
+}
+
+async function runReviewStream() {
+  const alertArea = document.getElementById("run-alert-area");
+  alertArea.innerHTML = "";
+
+  const resume = getActiveResumeInput();
+  const jdText = (document.getElementById("jd-input").value || "").trim();
+  const githubUser = (document.getElementById("github-input").value || "").trim();
+  const visitorKey = (document.getElementById("visitor-key-input").value || "").trim();
+
+  if (!resume.text.trim()) {
+    alertArea.innerHTML = `<div class="alert alert-error">Please upload a PDF, fetch a Drive link, or paste resume text first.</div>`;
+    return;
+  }
+  if (!jdText) {
+    alertArea.innerHTML = `<div class="alert alert-error">Please paste or fetch a target Job Description.</div>`;
+    return;
+  }
+
+  const provider = state.health?.provider || "gemini";
+  const maxRuns = Number(state.health?.max_host_runs || 5);
+  const usingHostKey = state.health?.host_key_configured && !(visitorKey && provider === "gemini");
+  if (usingHostKey && state.hostRunsUsed >= maxRuns) {
+    const msg =
+      provider === "gemini"
+        ? "Demo run limit reached for this browser session. Paste your own free Gemini API key in the sidebar to continue."
+        : "Demo run limit reached for this browser session on the host Groq key.";
+    alertArea.innerHTML = `<div class="alert alert-error">${msg}</div>`;
+    return;
+  }
+
+  state.isRunning = true;
+  const runBtn = document.getElementById("run-review-btn");
+  runBtn.disabled = true;
+  document.getElementById("empty-guide").classList.add("hidden");
+  document.getElementById("skeleton-slot").innerHTML = `
+    <div class="skel-grid"><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div></div>
+  `;
+
+  try {
+    const response = await fetch("/api/review/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        resume_text: resume.text,
+        extracted_links: resume.links,
+        job_description: jdText,
+        github_username: githubUser || null,
+        visitor_api_key: visitorKey || null,
+      }),
+    });
+
+    if (!response.ok || !response.body) {
+      const errData = await response.json().catch(() => ({}));
+      throw new Error(errData.detail || `Server returned HTTP ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() || "";
+
+      for (const frame of frames) {
+        if (!frame.trim()) continue;
+        let eventName = "message";
+        let dataLine = "";
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+        }
+        if (!dataLine) continue;
+        const payload = JSON.parse(dataLine);
+
+        if (eventName === "stage") {
+          renderStepper(payload);
+          if (payload.trimmed) {
+            alertArea.innerHTML = `<div class="alert alert-warning">Resume exceeded character budget and was trimmed to protect free-tier token limits.</div>`;
+          }
+        } else if (eventName === "complete") {
+          document.getElementById("skeleton-slot").innerHTML = "";
+          if (usingHostKey) {
+            state.hostRunsUsed += 1;
+            sessionStorage.setItem("hirelens_host_runs", String(state.hostRunsUsed));
+            renderQuotaAndStack();
+          }
+          state.reviewResult = payload.result;
+          state.categoryBreakdown = payload.category_breakdown || [];
+          state.elapsed = payload.elapsed || 0;
+          state.provider = payload.provider || state.provider;
+          state.partialNotice = null;
+          state.practiceNotes = {};
+          state.placeholderValues = {};
+          state.selectedQ = 1;
+          renderDashboard();
+          showToast(`HireLens AI review complete in ${Number(state.elapsed).toFixed(1)}s!`);
+        } else if (eventName === "error") {
+          document.getElementById("skeleton-slot").innerHTML = "";
+          if (payload.stage) renderStepper(payload.stage);
+          alertArea.innerHTML = `
+            <div class="alert alert-error"><strong>${escapeHtml(payload.headline)}</strong> — ${escapeHtml(payload.hint)}</div>
+            <details class="tech-details">
+              <summary>Technical error details</summary>
+              <pre>${escapeHtml(payload.detail || "")}</pre>
+            </details>
+          `;
+          if (payload.partial_result) {
+            state.reviewResult = payload.partial_result;
+            state.categoryBreakdown = payload.category_breakdown || [];
+            state.elapsed = payload.elapsed || 0;
+            state.provider = payload.provider || state.provider;
+            state.partialNotice =
+              "Showing partial results completed before the pipeline stopped (some downstream tabs may be incomplete).";
+            renderDashboard();
+          }
+        }
+      }
+    }
+  } catch (err) {
+    document.getElementById("skeleton-slot").innerHTML = "";
+    alertArea.innerHTML = `<div class="alert alert-error"><strong>Request failed</strong> — ${escapeHtml(err.message)}</div>`;
+  } finally {
+    state.isRunning = false;
+    runBtn.disabled = false;
+    if (!state.reviewResult) {
+      document.getElementById("empty-guide").classList.remove("hidden");
+    }
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const savedKey = sessionStorage.getItem("hirelens_visitor_key") || "";
+  const keyInput = document.getElementById("visitor-key-input");
+  keyInput.value = savedKey;
+
+  keyInput.addEventListener("input", () => {
+    sessionStorage.setItem("hirelens_visitor_key", keyInput.value);
+    renderQuotaAndStack();
+  });
+
+  document.getElementById("toggle-key-vis").addEventListener("click", () => {
+    keyInput.type = keyInput.type === "password" ? "text" : "password";
+  });
+
+  const sidebar = document.getElementById("sidebar");
+  const openBtn = document.getElementById("open-sidebar-btn");
+  document.getElementById("close-sidebar-btn").addEventListener("click", () => {
+    sidebar.classList.add("collapsed");
+    openBtn.classList.remove("hidden");
+  });
+  openBtn.addEventListener("click", () => {
+    sidebar.classList.remove("collapsed");
+    openBtn.classList.add("hidden");
+  });
+
+  document.querySelectorAll("[data-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => switchInputMode(btn.dataset.mode));
+  });
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  const fileInput = document.getElementById("pdf-file-input");
+  const dropzone = document.getElementById("pdf-dropzone");
+  fileInput.addEventListener("change", () => {
+    if (fileInput.files && fileInput.files[0]) handlePdfUpload(fileInput.files[0]);
+  });
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("dragover");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("dragover");
+    if (e.dataTransfer?.files?.[0]) handlePdfUpload(e.dataTransfer.files[0]);
+  });
+
+  document.getElementById("fetch-drive-btn").addEventListener("click", handleFetchDrive);
+  document.getElementById("fetch-jd-btn").addEventListener("click", handleFetchJd);
+  document.getElementById("load-demo-btn").addEventListener("click", handleLoadDemo);
+  document.getElementById("run-review-btn").addEventListener("click", runReviewStream);
+  document.getElementById("new-review-btn").addEventListener("click", resetReview);
+
+  loadHealth();
+});
