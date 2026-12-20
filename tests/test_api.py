@@ -63,8 +63,8 @@ def test_static_frontend_and_health_and_demo() -> None:
     root_resp = client.get("/")
     assert root_resp.status_code == 200
     assert "HireLens AI" in root_resp.text
-    assert "styles.css?v=9" in root_resp.text
-    assert "app.js?v=9" in root_resp.text
+    assert "styles.css?v=10" in root_resp.text
+    assert "app.js?v=10" in root_resp.text
     assert "github-input-link" in root_resp.text
     assert "toggle-inputs-btn" in root_resp.text
     assert "sidebar-backdrop" in root_resp.text

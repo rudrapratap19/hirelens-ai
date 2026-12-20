@@ -326,12 +326,15 @@ function clearResumeSource(sourceType) {
 function renderPdfReadyBanner(containerId, hintId, pdfRes, sourceType) {
   const container = document.getElementById(containerId);
   const hint = document.getElementById(hintId);
+  const dropzone = sourceType === "upload" ? document.getElementById("pdf-dropzone") : null;
   if (!pdfRes) {
     container.innerHTML = "";
-    hint.classList.remove("hidden");
+    hint?.classList.remove("hidden");
+    dropzone?.classList.remove("hidden");
     return;
   }
-  hint.classList.add("hidden");
+  hint?.classList.add("hidden");
+  dropzone?.classList.add("hidden");
   const ghUser = pdfRes.detected_github_username;
   const ghUrl = ghUser ? buildGithubUrl(ghUser) : null;
   const ghHtml = ghUrl
@@ -385,7 +388,8 @@ async function handlePdfUpload(file) {
     maybeAutoFillGithub(data.detected_github_username);
   } catch (err) {
     state.uploadExtraction = null;
-    document.getElementById("upload-hint").classList.add("hidden");
+    dropzone?.classList.remove("hidden");
+    document.getElementById("upload-hint")?.classList.add("hidden");
     statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">Could not read PDF: ${escapeHtml(err.message)}</div>`;
   } finally {
     dropzone?.classList.remove("is-disabled");

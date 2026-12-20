@@ -588,6 +588,14 @@ html, body {
   color: var(--text-muted);
 }
 
+#upload-status-area .preview-box {
+  height: 205px;
+}
+
+#drive-status-area .preview-box {
+  height: 155px;
+}
+
 /* Buttons */
 .btn {
   border-radius: 8px;
