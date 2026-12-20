@@ -196,17 +196,61 @@ function renderQuotaAndStack() {
   }
 }
 
+async function fetchHealthWithRetry(attempts = 3) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i += 1) {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 10000) : null;
+    try {
+      const res = await fetch("/api/health", controller ? { signal: controller.signal } : undefined);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await readJsonSafe(res);
+      if (data?.status !== "ok") {
+        throw new Error(data?.detail || "Invalid /api/health response");
+      }
+      return data;
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) {
+        await new Promise((r) => window.setTimeout(r, 700));
+      }
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error("Health check failed");
+}
+
 async function loadHealth() {
+  const quotaBox = document.getElementById("quota-box");
+  const stackBox = document.getElementById("active-stack");
   try {
-    const res = await fetch("/api/health");
-    if (!res.ok) throw new Error("Health check failed");
-    state.health = await readJsonSafe(res);
+    const data = await fetchHealthWithRetry(3);
+    state.health = data;
     state.provider = state.health.provider || "gemini";
     state.hostRunsUsed = Number(state.health.host_runs_used || 0);
     renderQuotaAndStack();
     updateResumeCharCounter();
-  } catch {
-    document.getElementById("quota-box").textContent = "Could not reach /api/health.";
+  } catch (err) {
+    const detail = err?.name === "AbortError" ? "Request timed out" : (err?.message || "Unavailable");
+    if (quotaBox) {
+      quotaBox.className = "quota-box warn";
+      quotaBox.textContent = `Could not reach /api/health (${detail}).`;
+    }
+    if (stackBox) {
+      stackBox.innerHTML = `
+        <div class="muted-caption" style="margin-bottom:0.45rem;">Backend status unavailable (${escapeHtml(detail)}).</div>
+        <button type="button" class="btn btn-secondary btn-compact" id="retry-health-btn">↻ Retry Connection</button>
+      `;
+      document.getElementById("retry-health-btn")?.addEventListener("click", () => {
+        if (quotaBox) {
+          quotaBox.className = "quota-box";
+          quotaBox.textContent = "Checking server status...";
+        }
+        stackBox.textContent = "Loading...";
+        loadHealth();
+      });
+    }
   }
 }
 
@@ -1458,19 +1502,20 @@ function hasUnsavedWork() {
 document.addEventListener("DOMContentLoaded", () => {
   const savedKey = sessionStorage.getItem("hirelens_visitor_key") || "";
   const keyInput = document.getElementById("visitor-key-input");
-  keyInput.value = savedKey;
+  if (keyInput) {
+    keyInput.value = savedKey;
+    keyInput.addEventListener("input", () => {
+      sessionStorage.setItem("hirelens_visitor_key", keyInput.value);
+      renderQuotaAndStack();
+    });
+  }
 
-  keyInput.addEventListener("input", () => {
-    sessionStorage.setItem("hirelens_visitor_key", keyInput.value);
-    renderQuotaAndStack();
+  document.getElementById("toggle-key-vis")?.addEventListener("click", () => {
+    if (keyInput) keyInput.type = keyInput.type === "password" ? "text" : "password";
   });
 
-  document.getElementById("toggle-key-vis").addEventListener("click", () => {
-    keyInput.type = keyInput.type === "password" ? "text" : "password";
-  });
-
-  document.getElementById("close-sidebar-btn").addEventListener("click", () => setSidebarOpen(false));
-  document.getElementById("open-sidebar-btn").addEventListener("click", () => setSidebarOpen(true));
+  document.getElementById("close-sidebar-btn")?.addEventListener("click", () => setSidebarOpen(false));
+  document.getElementById("open-sidebar-btn")?.addEventListener("click", () => setSidebarOpen(true));
   document.getElementById("sidebar-backdrop")?.addEventListener("click", () => setSidebarOpen(false));
   if (window.innerWidth <= 960) {
     setSidebarOpen(false);
@@ -1486,45 +1531,45 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const fileInput = document.getElementById("pdf-file-input");
   const dropzone = document.getElementById("pdf-dropzone");
-  fileInput.addEventListener("change", () => {
+  fileInput?.addEventListener("change", () => {
     if (fileInput.files && fileInput.files[0]) handlePdfUpload(fileInput.files[0]);
   });
-  dropzone.addEventListener("dragover", (e) => {
+  dropzone?.addEventListener("dragover", (e) => {
     e.preventDefault();
     if (!state.isRunning) dropzone.classList.add("dragover");
   });
-  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
-  dropzone.addEventListener("drop", (e) => {
+  dropzone?.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone?.addEventListener("drop", (e) => {
     e.preventDefault();
     dropzone.classList.remove("dragover");
     if (!state.isRunning && e.dataTransfer?.files?.[0]) handlePdfUpload(e.dataTransfer.files[0]);
   });
 
-  document.getElementById("resume-text-input").addEventListener("input", updateResumeCharCounter);
-  document.getElementById("drive-url-input").addEventListener("keydown", (e) => {
+  document.getElementById("resume-text-input")?.addEventListener("input", updateResumeCharCounter);
+  document.getElementById("drive-url-input")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       handleFetchDrive();
     }
   });
-  document.getElementById("jd-url-input").addEventListener("keydown", (e) => {
+  document.getElementById("jd-url-input")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       handleFetchJd();
     }
   });
 
-  document.getElementById("fetch-drive-btn").addEventListener("click", handleFetchDrive);
-  document.getElementById("fetch-jd-btn").addEventListener("click", handleFetchJd);
-  document.getElementById("load-demo-btn").addEventListener("click", handleLoadDemo);
-  document.getElementById("run-review-btn").addEventListener("click", runReviewStream);
-  document.getElementById("new-review-btn").addEventListener("click", resetReview);
+  document.getElementById("fetch-drive-btn")?.addEventListener("click", handleFetchDrive);
+  document.getElementById("fetch-jd-btn")?.addEventListener("click", handleFetchJd);
+  document.getElementById("load-demo-btn")?.addEventListener("click", handleLoadDemo);
+  document.getElementById("run-review-btn")?.addEventListener("click", runReviewStream);
+  document.getElementById("new-review-btn")?.addEventListener("click", resetReview);
 
   const modalBackdrop = document.getElementById("doc-modal-backdrop");
-  document.getElementById("close-doc-modal-btn").addEventListener("click", closeDocModal);
-  document.getElementById("modal-copy-btn").addEventListener("click", copyActiveDoc);
-  document.getElementById("modal-print-btn").addEventListener("click", printActiveDoc);
-  modalBackdrop.addEventListener("click", (e) => {
+  document.getElementById("close-doc-modal-btn")?.addEventListener("click", closeDocModal);
+  document.getElementById("modal-copy-btn")?.addEventListener("click", copyActiveDoc);
+  document.getElementById("modal-print-btn")?.addEventListener("click", printActiveDoc);
+  modalBackdrop?.addEventListener("click", (e) => {
     if (e.target === modalBackdrop) closeDocModal();
   });
   document.addEventListener("keydown", (e) => {
