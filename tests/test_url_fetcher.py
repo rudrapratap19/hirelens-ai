@@ -297,3 +297,40 @@ def test_url_fetcher_handles_gzip_encoded_job_pages_without_double_decompress() 
     assert res.error is None
     assert res.extraction_method == "html"
     assert "AI Platform Engineer" in res.text
+
+
+def test_url_fetcher_extracts_nextjs_next_data_job_posting() -> None:
+    """Extracts structured job details from Next.js `__NEXT_DATA__` payloads."""
+    next_payload = {
+        "props": {
+            "pageProps": {
+                "job": {
+                    "title": "Founding AI Engineer",
+                    "company": {"name": "Stimuler"},
+                    "descriptionHtml": (
+                        "<p>Build voice AI evaluation pipelines, FastAPI microservices, "
+                        "PostgreSQL analytics, and LLM agent observability for millions of learners.</p>"
+                    ),
+                    "requirements": "<ul><li>3+ years Python backend</li><li>Production LLM evals</li></ul>",
+                }
+            }
+        }
+    }
+    html_doc = (
+        "<html><head>"
+        f'<script type="application/json" id="__NEXT_DATA__">{json.dumps(next_payload)}</script>'
+        "</head><body><div id='__next'></div></body></html>"
+    )
+    res = fetch_job_description(
+        "https://jobs.dover.com/Stimuler/123",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, headers={"content-type": "text/html"}, text=html_doc)
+        ),
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert res.error is None
+    assert res.extraction_method == "nextdata"
+    assert res.title == "Founding AI Engineer"
+    assert res.company == "Stimuler"
+    assert "Build voice AI evaluation pipelines" in res.text
+    assert "- 3+ years Python backend" in res.text

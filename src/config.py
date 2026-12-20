@@ -79,7 +79,17 @@ def is_host_api_key_configured(provider: str | None = None) -> bool:
     return False
 
 
-def _build_groq_llm(temperature: float = 0.0) -> BaseChatModel:
+def is_serverless_runtime() -> bool:
+    """Return True when running inside Vercel's 60s-capped serverless runtime."""
+    return bool(os.getenv("VERCEL", "").strip())
+
+
+def _build_groq_llm(
+    temperature: float = 0.0,
+    *,
+    timeout: float | None = None,
+    max_retries: int | None = None,
+) -> BaseChatModel:
     """Instantiate a bounded ChatGroq client for primary or failover execution."""
     from langchain_groq import ChatGroq
 
@@ -89,12 +99,16 @@ def _build_groq_llm(temperature: float = 0.0) -> BaseChatModel:
             "GROQ_API_KEY is missing. Set it in `.env` or switch LLM_PROVIDER."
         )
 
+    serverless = is_serverless_runtime()
+    resolved_timeout = timeout if timeout is not None else (18.0 if serverless else 30.0)
+    resolved_retries = max_retries if max_retries is not None else (2 if serverless else 3)
+
     return ChatGroq(
         model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
         api_key=api_key,
         temperature=temperature,
-        timeout=30.0,
-        max_retries=3,
+        timeout=resolved_timeout,
+        max_retries=resolved_retries,
     )
 
 
@@ -135,10 +149,11 @@ def get_llm(tier: ModelTier = "fast", temperature: float | None = None) -> BaseC
             if tier == "fast"
             else os.getenv("GEMINI_REASONING_MODEL", "gemini-3.6-flash")
         )
+        gemini_timeout = 12.0 if is_serverless_runtime() else 20.0
         kwargs: dict[str, object] = {
             "model": model_name,
             "google_api_key": api_key,
-            "timeout": 20.0,
+            "timeout": gemini_timeout,
             "max_retries": 1,
         }
         if temperature is not None:
@@ -210,6 +225,11 @@ def invoke_structured(llm: BaseChatModel, schema: type, messages: list[object]):
         if model_id and model_id != primary_model and model_id not in candidates:
             candidates.append(model_id)
 
+    serverless = is_serverless_runtime()
+    gemini_timeout = 12.0 if serverless else 20.0
+    if serverless:
+        candidates = candidates[:1]
+
     attempts: list[tuple[str, object]] = [(f"gemini:{primary_model}", lambda: primary_runnable)]
     api_key = _resolve_google_api_key()
     if candidates and api_key:
@@ -222,16 +242,26 @@ def invoke_structured(llm: BaseChatModel, schema: type, messages: list[object]):
                     lambda mid=model_id: ChatGoogleGenerativeAI(
                         model=mid,
                         google_api_key=api_key,
-                        timeout=20.0,
+                        timeout=gemini_timeout,
                         max_retries=1,
                     ).with_structured_output(schema),
                 )
             )
 
     if _is_groq_failover_enabled():
-        attempts.append(
-            ("groq", lambda: _build_groq_llm(temperature=0.0).with_structured_output(schema))
-        )
+        if serverless:
+            attempts.append(
+                (
+                    "groq",
+                    lambda: _build_groq_llm(
+                        temperature=0.0, timeout=15.0, max_retries=1
+                    ).with_structured_output(schema),
+                )
+            )
+        else:
+            attempts.append(
+                ("groq", lambda: _build_groq_llm(temperature=0.0).with_structured_output(schema))
+            )
 
     has_visitor_override = bool((override_google_api_key.get() or "").strip())
     failures: list[str] = []

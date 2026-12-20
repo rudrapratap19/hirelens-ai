@@ -12,6 +12,7 @@ __pycache__/
 *.egg-info/
 outputs/
 tests/
+data/
 app.py
 AGENTS.md
 README.md

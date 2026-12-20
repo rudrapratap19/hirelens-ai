@@ -66,8 +66,18 @@ const state = {
   placeholderValues: {},
   activeTab: "scorecard",
   isRunning: false,
-  hostRunsUsed: Number(sessionStorage.getItem("hirelens_host_runs") || "0"),
+  hostRunsUsed: 0,
 };
+
+async function readJsonSafe(res) {
+  const raw = await res.text();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { detail: `Server returned HTTP ${res.status} (${raw.slice(0, 120).replace(/<[^>]+>/g, " ").trim() || "non-JSON response"}).` };
+  }
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -185,8 +195,9 @@ async function loadHealth() {
   try {
     const res = await fetch("/api/health");
     if (!res.ok) throw new Error("Health check failed");
-    state.health = await res.json();
+    state.health = await readJsonSafe(res);
     state.provider = state.health.provider || "gemini";
+    state.hostRunsUsed = Number(state.health.host_runs_used || 0);
     renderQuotaAndStack();
   } catch {
     document.getElementById("quota-box").textContent = "Could not reach /api/health.";
@@ -217,13 +228,21 @@ function renderPdfReadyBanner(containerId, hintId, pdfRes) {
 async function handlePdfUpload(file) {
   if (!file) return;
   const statusArea = document.getElementById("upload-status-area");
+  const maxBytes = Number(state.health?.max_pdf_bytes || 4 * 1024 * 1024);
+  if (file.size > maxBytes) {
+    state.uploadExtraction = null;
+    document.getElementById("upload-hint").classList.add("hidden");
+    statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">PDF exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.</div>`;
+    return;
+  }
+
   statusArea.innerHTML = `<div class="muted-caption">Parsing PDF...</div>`;
   const form = new FormData();
   form.append("file", file);
 
   try {
     const res = await fetch("/api/parse-pdf", { method: "POST", body: form });
-    const data = await res.json();
+    const data = await readJsonSafe(res);
     if (!res.ok) throw new Error(data.detail || "Could not read PDF.");
 
     state.uploadExtraction = data;
@@ -252,7 +271,7 @@ async function handleFetchDrive() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }),
     });
-    const data = await res.json();
+    const data = await readJsonSafe(res);
     if (!res.ok) throw new Error(data.detail || "Could not extract resume PDF.");
 
     state.driveExtraction = data;
@@ -283,12 +302,16 @@ async function handleFetchJd() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }),
     });
-    const data = await res.json();
+    const data = await readJsonSafe(res);
     if (!res.ok) throw new Error(data.detail || "Could not extract job text.");
 
     document.getElementById("jd-input").value = data.text || "";
     const methodLabel =
-      data.extraction_method === "jsonld" ? "structured JobPosting JSON-LD" : "cleaned webpage text";
+      data.extraction_method === "jsonld"
+        ? "structured JobPosting JSON-LD"
+        : data.extraction_method === "nextdata"
+          ? "Next.js job metadata"
+          : "cleaned webpage text";
     statusEl.innerHTML = `<div class="muted-caption">Fetched via ${methodLabel} (${(data.text || "").length.toLocaleString()} chars) — review or edit below.</div>`;
   } catch (err) {
     statusEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
@@ -892,76 +915,97 @@ async function runReviewStream() {
     });
 
     if (!response.ok || !response.body) {
-      const errData = await response.json().catch(() => ({}));
+      const errData = await readJsonSafe(response);
       throw new Error(errData.detail || `Server returned HTTP ${response.status}`);
     }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let receivedTerminalEvent = false;
+    let lastStage = null;
+
+    const processFrame = (frame) => {
+      if (!frame.trim()) return;
+      let eventName = "message";
+      let dataLine = "";
+      for (const line of frame.split(/\r?\n/)) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+      }
+      if (!dataLine) return;
+      const payload = JSON.parse(dataLine);
+
+      if (eventName === "stage") {
+        lastStage = payload;
+        renderStepper(payload);
+        if (payload.trimmed) {
+          alertArea.innerHTML = `<div class="alert alert-warning">Resume exceeded character budget and was trimmed to protect free-tier token limits.</div>`;
+        }
+      } else if (eventName === "complete") {
+        receivedTerminalEvent = true;
+        document.getElementById("skeleton-slot").innerHTML = "";
+        if (usingHostKey) {
+          state.hostRunsUsed = Math.min(maxRuns, state.hostRunsUsed + 1);
+          renderQuotaAndStack();
+        }
+        state.reviewResult = payload.result;
+        state.categoryBreakdown = payload.category_breakdown || [];
+        state.elapsed = payload.elapsed || 0;
+        state.provider = payload.provider || state.provider;
+        state.partialNotice = null;
+        state.practiceNotes = {};
+        state.placeholderValues = {};
+        state.selectedQ = 1;
+        renderDashboard();
+        showToast(`HireLens AI review complete in ${Number(state.elapsed).toFixed(1)}s!`);
+      } else if (eventName === "error") {
+        receivedTerminalEvent = true;
+        document.getElementById("skeleton-slot").innerHTML = "";
+        if (payload.stage) {
+          lastStage = payload.stage;
+          renderStepper(payload.stage);
+        }
+        alertArea.innerHTML = `
+          <div class="alert alert-error"><strong>${escapeHtml(payload.headline)}</strong> — ${escapeHtml(payload.hint)}</div>
+          <details class="tech-details">
+            <summary>Technical error details</summary>
+            <pre>${escapeHtml(payload.detail || "")}</pre>
+          </details>
+        `;
+        if (payload.partial_result) {
+          state.reviewResult = payload.partial_result;
+          state.categoryBreakdown = payload.category_breakdown || [];
+          state.elapsed = payload.elapsed || 0;
+          state.provider = payload.provider || state.provider;
+          state.partialNotice =
+            "Showing partial results completed before the pipeline stopped (some downstream tabs may be incomplete).";
+          renderDashboard();
+        }
+      }
+    };
 
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
-      const frames = buffer.split("\n\n");
+      const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() || "";
+      frames.forEach(processFrame);
+    }
 
-      for (const frame of frames) {
-        if (!frame.trim()) continue;
-        let eventName = "message";
-        let dataLine = "";
-        for (const line of frame.split("\n")) {
-          if (line.startsWith("event:")) eventName = line.slice(6).trim();
-          else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
-        }
-        if (!dataLine) continue;
-        const payload = JSON.parse(dataLine);
+    if (buffer.trim()) {
+      processFrame(buffer);
+    }
 
-        if (eventName === "stage") {
-          renderStepper(payload);
-          if (payload.trimmed) {
-            alertArea.innerHTML = `<div class="alert alert-warning">Resume exceeded character budget and was trimmed to protect free-tier token limits.</div>`;
-          }
-        } else if (eventName === "complete") {
-          document.getElementById("skeleton-slot").innerHTML = "";
-          if (usingHostKey) {
-            state.hostRunsUsed += 1;
-            sessionStorage.setItem("hirelens_host_runs", String(state.hostRunsUsed));
-            renderQuotaAndStack();
-          }
-          state.reviewResult = payload.result;
-          state.categoryBreakdown = payload.category_breakdown || [];
-          state.elapsed = payload.elapsed || 0;
-          state.provider = payload.provider || state.provider;
-          state.partialNotice = null;
-          state.practiceNotes = {};
-          state.placeholderValues = {};
-          state.selectedQ = 1;
-          renderDashboard();
-          showToast(`HireLens AI review complete in ${Number(state.elapsed).toFixed(1)}s!`);
-        } else if (eventName === "error") {
-          document.getElementById("skeleton-slot").innerHTML = "";
-          if (payload.stage) renderStepper(payload.stage);
-          alertArea.innerHTML = `
-            <div class="alert alert-error"><strong>${escapeHtml(payload.headline)}</strong> — ${escapeHtml(payload.hint)}</div>
-            <details class="tech-details">
-              <summary>Technical error details</summary>
-              <pre>${escapeHtml(payload.detail || "")}</pre>
-            </details>
-          `;
-          if (payload.partial_result) {
-            state.reviewResult = payload.partial_result;
-            state.categoryBreakdown = payload.category_breakdown || [];
-            state.elapsed = payload.elapsed || 0;
-            state.provider = payload.provider || state.provider;
-            state.partialNotice =
-              "Showing partial results completed before the pipeline stopped (some downstream tabs may be incomplete).";
-            renderDashboard();
-          }
-        }
+    if (!receivedTerminalEvent) {
+      document.getElementById("skeleton-slot").innerHTML = "";
+      if (lastStage) {
+        const failedList = lastStage.active?.length ? lastStage.active : ["parse_resume"];
+        renderStepper({ ...lastStage, active: [], failed: failedList });
       }
+      alertArea.innerHTML = `<div class="alert alert-error"><strong>Stream ended unexpectedly (possible 60s serverless timeout)</strong> — Please retry, paste your own fast Gemini API key in the sidebar, or try again in a few seconds.</div>`;
     }
   } catch (err) {
     document.getElementById("skeleton-slot").innerHTML = "";

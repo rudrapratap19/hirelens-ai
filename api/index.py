@@ -7,15 +7,19 @@ modifying `src/graph.py` or any LangGraph node.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -29,11 +33,10 @@ from src.config import (
     MAX_REWRITE_RETRIES,
     RUBRIC_WEIGHTS,
     is_host_api_key_configured,
+    is_serverless_runtime,
     override_google_api_key,
 )
-from src.graph import build_review_graph
 from src.models import ReviewState
-from src.nodes.compile_node import compile_report_node
 from src.tools.pdf_parser import DEFAULT_MAX_PDF_BYTES, parse_resume_pdf
 from src.tools.url_fetcher import fetch_job_description, fetch_resume_from_url
 from src.ui_helpers import (
@@ -49,6 +52,56 @@ from src.ui_helpers import (
 )
 
 MAX_HOST_RUNS_PER_SESSION = 5
+_QUOTA_COOKIE_NAME = "hirelens_quota"
+_QUOTA_TTL_SECONDS = 86_400
+_PROCESS_FALLBACK_SECRET = secrets.token_hex(32)
+
+
+def _quota_signing_secret() -> bytes:
+    """Return a consistent HMAC key across Vercel instances when host keys are set."""
+    explicit = (os.getenv("QUOTA_SIGNING_SECRET") or "").strip()
+    if explicit:
+        return hashlib.sha256(explicit.encode()).digest()
+    seed = f"{os.getenv('GOOGLE_API_KEY', '')}:{os.getenv('GROQ_API_KEY', '')}".strip(":")
+    if seed:
+        return hashlib.sha256(f"hirelens:{seed}".encode()).digest()
+    return _PROCESS_FALLBACK_SECRET.encode()
+
+
+def _read_quota_cookie(request: Request) -> int:
+    """Verify signed `hirelens_quota` cookie and return valid run count (or 0)."""
+    raw = request.cookies.get(_QUOTA_COOKIE_NAME, "")
+    if "." not in raw:
+        return 0
+    payload_b64, sig_hex = raw.rsplit(".", 1)
+    expected_sig = hmac.new(
+        _quota_signing_secret(), payload_b64.encode("ascii"), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(sig_hex, expected_sig):
+        return 0
+
+    try:
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        runs = int(data.get("runs", 0))
+        issued_at = int(data.get("iat", 0))
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return 0
+
+    now = int(time.time())
+    if runs < 0 or issued_at <= 0 or (now - issued_at) > _QUOTA_TTL_SECONDS or issued_at > now + 60:
+        return 0
+    return runs
+
+
+def _create_quota_cookie(runs: int) -> str:
+    """Sign a quota cookie payload encoding `runs` and issuance timestamp."""
+    payload = json.dumps({"runs": max(0, runs), "iat": int(time.time())}, separators=(",", ":"))
+    payload_b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+    sig_hex = hmac.new(
+        _quota_signing_secret(), payload_b64.encode("ascii"), hashlib.sha256
+    ).hexdigest()
+    return f"{payload_b64}.{sig_hex}"
 
 app = FastAPI(title="HireLens AI API", version="0.1.0")
 
@@ -103,7 +156,7 @@ def _build_stage_payload(
 
 
 @app.get("/api/health")
-def health() -> dict[str, Any]:
+def health(request: Request) -> dict[str, Any]:
     """Return active LLM stack metadata without exposing any secret values."""
     provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
     failover_ready = (
@@ -130,6 +183,8 @@ def health() -> dict[str, Any]:
         "host_key_configured": is_host_api_key_configured(provider),
         "github_token_configured": bool((os.getenv("GITHUB_TOKEN") or "").strip()),
         "max_host_runs": MAX_HOST_RUNS_PER_SESSION,
+        "host_runs_used": _read_quota_cookie(request),
+        "max_pdf_bytes": DEFAULT_MAX_PDF_BYTES,
         "max_resume_chars": MAX_RESUME_CHARS,
         "max_rewrite_retries": MAX_REWRITE_RETRIES,
         "rubric_weights": RUBRIC_WEIGHTS,
@@ -192,7 +247,7 @@ def fetch_jd_endpoint(payload: UrlFetchRequest) -> dict[str, Any]:
 
 
 @app.post("/api/review/stream")
-def stream_review(payload: ReviewRequest) -> StreamingResponse:
+def stream_review(payload: ReviewRequest, request: Request) -> StreamingResponse:
     """Stream live 7-stage LangGraph node progress and final results as SSE."""
     raw_resume = payload.resume_text.strip()
     jd_text = payload.job_description.strip()
@@ -204,6 +259,22 @@ def stream_review(payload: ReviewRequest) -> StreamingResponse:
     if not jd_text:
         raise HTTPException(status_code=400, detail="Please paste or fetch a target Job Description.")
 
+    provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+    visitor_key = (payload.visitor_api_key or "").strip() or None
+    using_host_key = (
+        provider in ("gemini", "groq")
+        and not (visitor_key and provider == "gemini")
+        and is_host_api_key_configured(provider)
+    )
+    current_runs = _read_quota_cookie(request)
+    if using_host_key and current_runs >= MAX_HOST_RUNS_PER_SESSION:
+        hint = (
+            "Demo run limit reached (5/5). Paste your own free Gemini API key in the sidebar to continue."
+            if provider == "gemini"
+            else "Demo run limit reached (5/5) on the host Groq key."
+        )
+        raise HTTPException(status_code=429, detail=hint)
+
     was_trimmed = len(raw_resume) > MAX_RESUME_CHARS
     trimmed_resume = raw_resume[:MAX_RESUME_CHARS]
     initial_state: ReviewState = {
@@ -213,9 +284,11 @@ def stream_review(payload: ReviewRequest) -> StreamingResponse:
         "github_username": (payload.github_username or "").strip() or None,
         "rewrite_attempts": 0,
     }
-    visitor_key = (payload.visitor_api_key or "").strip() or None
 
     def _event_stream() -> Iterator[str]:
+        from src.graph import build_review_graph
+        from src.nodes.compile_node import compile_report_node
+
         accumulated: dict[str, Any] = dict(initial_state)
         completed: set[str] = set()
         skipped: set[str] = set()
@@ -344,7 +417,7 @@ def stream_review(payload: ReviewRequest) -> StreamingResponse:
                 },
             )
 
-    return StreamingResponse(
+    response = StreamingResponse(
         _event_stream(),
         media_type="text/event-stream",
         headers={
@@ -353,6 +426,17 @@ def stream_review(payload: ReviewRequest) -> StreamingResponse:
             "X-Accel-Buffering": "no",
         },
     )
+    if using_host_key:
+        response.set_cookie(
+            key=_QUOTA_COOKIE_NAME,
+            value=_create_quota_cookie(current_runs + 1),
+            max_age=_QUOTA_TTL_SECONDS,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=is_serverless_runtime(),
+        )
+    return response
 
 
 PUBLIC_DIR = PROJECT_ROOT / "public"

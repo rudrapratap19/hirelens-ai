@@ -16,7 +16,7 @@ from pathlib import Path
 import pymupdf
 from pydantic import BaseModel, Field
 
-DEFAULT_MAX_PDF_BYTES = 5 * 1024 * 1024  # 5 MB
+DEFAULT_MAX_PDF_BYTES = 4 * 1024 * 1024  # 4 MB (fits under Vercel 4.5 MB limit)
 
 # Regex matching URLs either with explicit scheme or bare github.com/linkedin.com paths
 _URL_PATTERN = re.compile(

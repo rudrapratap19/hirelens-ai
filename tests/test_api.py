@@ -203,7 +203,7 @@ def test_review_stream_sse_emits_stages_complete_and_contextvar() -> None:
     fake_graph = MagicMock()
     fake_graph.stream.side_effect = _mock_stream
 
-    with patch("api.index.build_review_graph", return_value=fake_graph):
+    with patch("src.graph.build_review_graph", return_value=fake_graph):
         resp = client.post(
             "/api/review/stream",
             json={
@@ -258,7 +258,7 @@ def test_review_stream_sse_emits_error_and_partial_results_on_failure() -> None:
     fake_graph = MagicMock()
     fake_graph.stream.side_effect = _failing_stream
 
-    with patch("api.index.build_review_graph", return_value=fake_graph):
+    with patch("src.graph.build_review_graph", return_value=fake_graph):
         resp = client.post(
             "/api/review/stream",
             json={"resume_text": "Alex Rivera", "job_description": "Python"},
@@ -272,3 +272,49 @@ def test_review_stream_sse_emits_error_and_partial_results_on_failure() -> None:
     assert err["stage"]["failed"] == ["hiring_manager"]
     assert err["partial_result"]["match_report"]["weighted_score_pct"] == 90.0
     assert "HireLens AI Report: Alex Rivera" in err["partial_result"]["final_markdown"]
+
+
+def test_server_side_signed_quota_cookie_blocks_sixth_host_run(monkeypatch) -> None:
+    """Server-side HMAC quota cookie tracks host runs, rejects tampered cookies, and enforces 429."""
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GOOGLE_API_KEY", "AIza_host_key_123")
+    monkeypatch.setenv("QUOTA_SIGNING_SECRET", "unit-test-secret")
+
+    fake_graph = MagicMock()
+    fake_graph.stream.side_effect = lambda *_a, **_kw: iter(
+        [{"compile_report": {"final_markdown": "# Done"}}]
+    )
+
+    local_client = TestClient(app)
+    with patch("src.graph.build_review_graph", return_value=fake_graph):
+        for expected_run in range(1, 6):
+            r = local_client.post(
+                "/api/review/stream",
+                json={"resume_text": "Alex", "job_description": "Python"},
+            )
+            assert r.status_code == 200
+            assert local_client.get("/api/health").json()["host_runs_used"] == expected_run
+
+        # 6th host run is blocked server-side with HTTP 429
+        blocked = local_client.post(
+            "/api/review/stream",
+            json={"resume_text": "Alex", "job_description": "Python"},
+        )
+        assert blocked.status_code == 429
+        assert "5/5" in blocked.json()["detail"]
+
+        # Visitor Gemini key bypasses host cap even when cookie is at 5/5
+        visitor_ok = local_client.post(
+            "/api/review/stream",
+            json={
+                "resume_text": "Alex",
+                "job_description": "Python",
+                "visitor_api_key": "AIza_visitor_override",
+            },
+        )
+        assert visitor_ok.status_code == 200
+
+    # Tampered cookie is ignored safely (treated as 0)
+    local_client.cookies.clear()
+    local_client.cookies.set("hirelens_quota", "eyJydW5zIjowfQ.bad_signature")
+    assert local_client.get("/api/health").json()["host_runs_used"] == 0

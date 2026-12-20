@@ -350,7 +350,7 @@ try { $env:LLM_PROVIDER='groq'; .\.venv\Scripts\python.exe -m pytest -m eval -v 
 
 ## Deploying to Streamlit Community Cloud (Optional)
 
-*(Note: `requirements.txt` stays slim for Vercel; if deploying on Streamlit Community Cloud, install from `requirements-streamlit.txt`.)*
+*(Note: `main` is configured with lean `requirements.txt` for Vercel as the primary deployment. To host on Streamlit Community Cloud simultaneously, deploy Streamlit Cloud from a dedicated branch that includes `streamlit>=1.38.0` in `requirements.txt`, or retire the Streamlit Cloud instance.)*
 
 1. Push your repository to GitHub (`.env`, `.venv/`, and `.streamlit/secrets.toml` are excluded by `.gitignore`).
 2. Create a new app on [share.streamlit.io](https://share.streamlit.io) pointing to **`app.py`** on branch **`main`**.

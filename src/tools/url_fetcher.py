@@ -23,11 +23,10 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 from pydantic import BaseModel
 
-from src.tools.pdf_parser import PDFExtractionResult, parse_resume_pdf
+from src.tools.pdf_parser import DEFAULT_MAX_PDF_BYTES, PDFExtractionResult, parse_resume_pdf
 
 DnsResolver = Callable[[str], list[str]]
 
-DEFAULT_MAX_PDF_BYTES = 5 * 1024 * 1024  # 5 MB
 DEFAULT_MAX_HTML_BYTES = 2 * 1024 * 1024  # 2 MB
 DEFAULT_MAX_JD_CHARS = 12_000
 _MIN_EXTRACTED_JD_CHARS = 150
@@ -46,6 +45,10 @@ _DRIVE_FILE_PATH_RE = re.compile(r"/file/d/([A-Za-z0-9_-]+)", re.IGNORECASE)
 _DOCS_PATH_RE = re.compile(r"/document/d/([A-Za-z0-9_-]+)", re.IGNORECASE)
 _JSONLD_SCRIPT_RE = re.compile(
     r"<script[^>]*type\s*=\s*[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
+    re.IGNORECASE | re.DOTALL,
+)
+_NEXT_DATA_SCRIPT_RE = re.compile(
+    r"<script\b[^>]*\bid\s*=\s*[\"']__NEXT_DATA__[\"'][^>]*>(.*?)</script>",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -74,7 +77,7 @@ class JobFetchResult(BaseModel):
     title: str | None = None
     company: str | None = None
     text: str = ""
-    extraction_method: Literal["jsonld", "html", "none"] = "none"
+    extraction_method: Literal["jsonld", "nextdata", "html", "none"] = "none"
     error: str | None = None
 
 
@@ -433,6 +436,44 @@ def _is_job_posting_type(raw_type: Any) -> bool:
     return False
 
 
+def _format_job_fields(obj: dict[str, Any], max_chars: int) -> tuple[str | None, str | None, str]:
+    """Format title, company, and job detail sections from a structured job dictionary."""
+    title = str(obj.get("title") or obj.get("jobTitle") or "").strip() or None
+    org = obj.get("hiringOrganization") or obj.get("company")
+    company: str | None = None
+    if isinstance(org, dict):
+        company = str(org.get("name") or "").strip() or None
+    elif isinstance(org, str):
+        company = org.strip() or None
+
+    sections: list[str] = []
+    if title and company:
+        sections.append(f"{title} — {company}")
+    elif title:
+        sections.append(title)
+
+    for label, field_names in (
+        ("Description", ("description", "descriptionHtml", "jobDescription")),
+        ("Responsibilities", ("responsibilities",)),
+        ("Qualifications", ("qualifications", "requirements")),
+        ("Skills", ("skills",)),
+    ):
+        val = next((obj.get(name) for name in field_names if obj.get(name)), None)
+        if not val:
+            continue
+        if isinstance(val, list):
+            val_text = "\n".join(f"- {_html_to_clean_text(str(x))}" for x in val if x)
+        else:
+            val_text = _html_to_clean_text(str(val))
+        if val_text:
+            sections.append(f"{label}:\n{val_text}" if label != "Description" else val_text)
+
+    combined = "\n\n".join(sections).strip()
+    if len(combined) >= _MIN_EXTRACTED_JD_CHARS:
+        return title, company, combined[:max_chars].rstrip()
+    return None, None, ""
+
+
 def _extract_jsonld_job_posting(raw_html: str, max_chars: int) -> tuple[str | None, str | None, str]:
     """Extract (title, company, formatted_text) from Schema.org JobPosting JSON-LD."""
     for script_body in _JSONLD_SCRIPT_RE.findall(raw_html):
@@ -450,40 +491,46 @@ def _extract_jsonld_job_posting(raw_html: str, max_chars: int) -> tuple[str | No
         for obj in _iter_jsonld_objects(payload):
             if not _is_job_posting_type(obj.get("@type")):
                 continue
+            title, company, formatted = _format_job_fields(obj, max_chars)
+            if formatted:
+                return title, company, formatted
 
-            title = str(obj.get("title") or "").strip() or None
-            org = obj.get("hiringOrganization")
-            company: str | None = None
-            if isinstance(org, dict):
-                company = str(org.get("name") or "").strip() or None
-            elif isinstance(org, str):
-                company = org.strip() or None
+    return None, None, ""
 
-            sections: list[str] = []
-            if title and company:
-                sections.append(f"{title} — {company}")
-            elif title:
-                sections.append(title)
 
-            for label, field_name in (
-                ("Description", "description"),
-                ("Responsibilities", "responsibilities"),
-                ("Qualifications", "qualifications"),
-                ("Skills", "skills"),
-            ):
-                val = obj.get(field_name)
-                if not val:
-                    continue
-                if isinstance(val, list):
-                    val_text = "\n".join(f"- {_html_to_clean_text(str(x))}" for x in val if x)
-                else:
-                    val_text = _html_to_clean_text(str(val))
-                if val_text:
-                    sections.append(f"{label}:\n{val_text}" if label != "Description" else val_text)
+def _walk_dicts(node: Any) -> list[dict[str, Any]]:
+    """Collect nested dictionaries recursively for Next.js `__NEXT_DATA__` inspection."""
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        found.append(node)
+        for val in node.values():
+            found.extend(_walk_dicts(val))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(_walk_dicts(item))
+    return found
 
-            combined = "\n\n".join(sections).strip()
-            if len(combined) >= _MIN_EXTRACTED_JD_CHARS:
-                return title, company, combined[:max_chars].rstrip()
+
+def _extract_next_data_job_posting(
+    raw_html: str, max_chars: int
+) -> tuple[str | None, str | None, str]:
+    """Extract job details embedded in Next.js `__NEXT_DATA__` JSON payloads."""
+    job_desc_keys = ("descriptionHtml", "jobDescription", "description", "responsibilities", "qualifications")
+    for script_body in _NEXT_DATA_SCRIPT_RE.findall(raw_html):
+        cleaned_body = script_body.strip()
+        if not cleaned_body:
+            continue
+        try:
+            payload = json.loads(cleaned_body)
+        except json.JSONDecodeError:
+            continue
+
+        for obj in _walk_dicts(payload):
+            if not any(isinstance(obj.get(k), str) and len(obj.get(k, "")) >= 80 for k in job_desc_keys):
+                continue
+            title, company, formatted = _format_job_fields(obj, max_chars)
+            if formatted:
+                return title, company, formatted
 
     return None, None, ""
 
@@ -554,6 +601,17 @@ def fetch_job_description(
             company=company,
             text=jsonld_text,
             extraction_method="jsonld",
+        )
+
+    nd_title, nd_company, next_text = _extract_next_data_job_posting(raw_html, max_chars=max_chars)
+    if next_text:
+        return JobFetchResult(
+            source_url=url,
+            resolved_url=final_url,
+            title=nd_title,
+            company=nd_company,
+            text=next_text,
+            extraction_method="nextdata",
         )
 
     cleaned_text = _html_to_clean_text(raw_html)

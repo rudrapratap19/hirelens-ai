@@ -202,3 +202,24 @@ def test_invoke_structured_auth_error_skips_host_groq_for_visitor_and_combines_h
     with pytest.raises(RuntimeError, match="gemini:gemini-3.5-flash-lite.*groq") as exc_info:
         invoke_structured(_BadKeyModel(), _DemoSchema, [("human", "ping")])
     assert "401 Invalid API Key on Groq" in str(exc_info.value)
+
+
+def test_serverless_mode_tightens_timeouts_and_fallback_hops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When VERCEL=1 is set, timeouts tighten and Groq uses bounded serverless retries."""
+    from src.config import is_serverless_runtime
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_serverless")
+    assert is_serverless_runtime() is True
+
+    groq_llm = get_llm(tier="fast")
+    assert groq_llm.request_timeout == 18.0
+    assert groq_llm.max_retries == 2
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GOOGLE_API_KEY", "AIza_test_serverless")
+    gemini_llm = get_llm(tier="fast")
+    assert gemini_llm.timeout == 12.0

@@ -8,7 +8,7 @@
     rel="icon"
     href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔍</text></svg>"
   />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=3" />
 </head>
 <body>
   <div class="app-shell">
@@ -97,7 +97,7 @@
             <label class="dropzone" for="pdf-file-input" id="pdf-dropzone">
               <input type="file" id="pdf-file-input" accept=".pdf,application/pdf" class="sr-only" />
               <span class="drop-title">Drop a text-based PDF here or <u>browse</u></span>
-              <span class="drop-sub">Max 5 MB · Preserves multi-column order &amp; hidden GitHub hyperlinks</span>
+              <span class="drop-sub">Max 4 MB · Preserves multi-column order &amp; hidden GitHub hyperlinks</span>
             </label>
             <div id="upload-status-area"></div>
             <p class="muted-caption" id="upload-hint">
@@ -220,6 +220,6 @@
   </div>
 
   <div class="toast hidden" id="toast"></div>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=3"></script>
 </body>
 </html>
