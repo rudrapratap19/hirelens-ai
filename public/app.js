@@ -267,12 +267,39 @@ function updateResumeCharCounter() {
     : `${len.toLocaleString()} / ${maxChars.toLocaleString()} chars`;
 }
 
+function renderFetchProgressHtml(label) {
+  return `
+    <div class="fetch-progress" role="status" aria-live="polite">
+      <div class="fetch-progress-head">
+        <span class="mini-spinner" aria-hidden="true"></span>
+        <span>${escapeHtml(label)}</span>
+      </div>
+      <div class="fetch-shimmer-track"><div class="fetch-shimmer-bar"></div></div>
+    </div>
+  `;
+}
+
+function updateGithubInputLink() {
+  const ghInput = document.getElementById("github-input");
+  const linkEl = document.getElementById("github-input-link");
+  if (!ghInput || !linkEl) return;
+  const url = buildGithubUrl(ghInput.value);
+  if (url) {
+    linkEl.href = url;
+    linkEl.classList.remove("hidden");
+  } else {
+    linkEl.removeAttribute("href");
+    linkEl.classList.add("hidden");
+  }
+}
+
 function maybeAutoFillGithub(detectedUsername) {
   const ghInput = document.getElementById("github-input");
   if (detectedUsername && !ghInput.value.trim()) {
     ghInput.value = detectedUsername;
     state.autoFilledGithub = detectedUsername;
   }
+  updateGithubInputLink();
 }
 
 function clearResumeSource(sourceType) {
@@ -292,6 +319,7 @@ function clearResumeSource(sourceType) {
     ghInput.value = "";
     state.autoFilledGithub = "";
   }
+  updateGithubInputLink();
   updateResumeCharCounter();
 }
 
@@ -304,14 +332,18 @@ function renderPdfReadyBanner(containerId, hintId, pdfRes, sourceType) {
     return;
   }
   hint.classList.add("hidden");
-  const ghLabel = pdfRes.detected_github_username || "none detected";
+  const ghUser = pdfRes.detected_github_username;
+  const ghUrl = ghUser ? buildGithubUrl(ghUser) : null;
+  const ghHtml = ghUrl
+    ? `<a class="gh-profile-link" href="${ghUrl}" target="_blank" rel="noopener noreferrer"><code>${escapeHtml(ghUser)}</code> ↗</a>`
+    : `<code>${escapeHtml(ghUser || "none detected")}</code>`;
   const preview = (pdfRes.raw_text || "").slice(0, 2500);
   container.innerHTML = `
     <div class="alert alert-success pdf-ready-row">
-      <span>
+      <span class="pdf-ready-meta">
         PDF Ready ✓ · <strong>${Number(pdfRes.page_count || 1)}</strong> page(s) ·
         <strong>${(pdfRes.extracted_links || []).length}</strong> link(s) ·
-        GitHub: <code>${escapeHtml(ghLabel)}</code>
+        GitHub: ${ghHtml}
       </span>
       <button type="button" class="btn btn-secondary btn-compact clear-resume-btn" title="Clear extracted PDF">✕ Clear</button>
     </div>
@@ -325,6 +357,7 @@ function renderPdfReadyBanner(containerId, hintId, pdfRes, sourceType) {
 async function handlePdfUpload(file) {
   if (!file || state.isRunning) return;
   const fileInput = document.getElementById("pdf-file-input");
+  const dropzone = document.getElementById("pdf-dropzone");
   const statusArea = document.getElementById("upload-status-area");
   const maxBytes = Number(state.health?.max_pdf_bytes || 4 * 1024 * 1024);
   if (file.size > maxBytes) {
@@ -336,7 +369,9 @@ async function handlePdfUpload(file) {
     return;
   }
 
-  statusArea.innerHTML = `<div class="muted-caption">Parsing PDF...</div>`;
+  document.getElementById("upload-hint")?.classList.add("hidden");
+  dropzone?.classList.add("is-disabled");
+  statusArea.innerHTML = renderFetchProgressHtml("Parsing PDF layout & hyperlinks...");
   const form = new FormData();
   form.append("file", file);
 
@@ -353,6 +388,7 @@ async function handlePdfUpload(file) {
     document.getElementById("upload-hint").classList.add("hidden");
     statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">Could not read PDF: ${escapeHtml(err.message)}</div>`;
   } finally {
+    dropzone?.classList.remove("is-disabled");
     if (fileInput) fileInput.value = "";
     updateResumeCharCounter();
   }
@@ -369,7 +405,9 @@ async function handleFetchDrive() {
 
   const btn = document.getElementById("fetch-drive-btn");
   btn.disabled = true;
-  statusArea.innerHTML = `<div class="muted-caption">Downloading &amp; parsing resume PDF...</div>`;
+  btn.textContent = "Fetching...";
+  document.getElementById("drive-hint")?.classList.add("hidden");
+  statusArea.innerHTML = renderFetchProgressHtml("Downloading & parsing resume from Drive...");
 
   try {
     const res = await fetch("/api/fetch-drive", {
@@ -389,6 +427,7 @@ async function handleFetchDrive() {
     statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">${escapeHtml(err.message)}</div>`;
   } finally {
     btn.disabled = false;
+    btn.textContent = "Fetch PDF";
     updateResumeCharCounter();
   }
 }
@@ -404,7 +443,8 @@ async function handleFetchJd() {
 
   const btn = document.getElementById("fetch-jd-btn");
   btn.disabled = true;
-  statusEl.innerHTML = `<div class="muted-caption">Fetching job description...</div>`;
+  btn.textContent = "Fetching...";
+  statusEl.innerHTML = renderFetchProgressHtml("Fetching & extracting job description...");
 
   try {
     const res = await fetch("/api/fetch-jd", {
@@ -421,12 +461,15 @@ async function handleFetchJd() {
         ? "structured JobPosting JSON-LD"
         : data.extraction_method === "nextdata"
           ? "Next.js job metadata"
-          : "cleaned webpage text";
+          : data.extraction_method === "api"
+            ? "structured ATS job API"
+            : "cleaned webpage text";
     statusEl.innerHTML = `<div class="muted-caption">Fetched via ${methodLabel} (${(data.text || "").length.toLocaleString()} chars) — review or edit below.</div>`;
   } catch (err) {
     statusEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
   } finally {
     btn.disabled = false;
+    btn.textContent = "Fetch JD";
   }
 }
 
@@ -1358,6 +1401,7 @@ function handleLoadDemo() {
   state.uploadExtraction = null;
   state.partialNotice = null;
   setInputsCollapsed(false);
+  updateGithubInputLink();
   updateResumeCharCounter();
 
   if (window.innerWidth <= 960) {
@@ -1604,6 +1648,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("resume-text-input")?.addEventListener("input", updateResumeCharCounter);
+  document.getElementById("github-input")?.addEventListener("input", updateGithubInputLink);
   document.getElementById("drive-url-input")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -1643,6 +1688,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  updateGithubInputLink();
   updateResumeCharCounter();
   loadHealth();
 });

@@ -63,8 +63,9 @@ def test_static_frontend_and_health_and_demo() -> None:
     root_resp = client.get("/")
     assert root_resp.status_code == 200
     assert "HireLens AI" in root_resp.text
-    assert "styles.css?v=8" in root_resp.text
-    assert "app.js?v=8" in root_resp.text
+    assert "styles.css?v=9" in root_resp.text
+    assert "app.js?v=9" in root_resp.text
+    assert "github-input-link" in root_resp.text
     assert "toggle-inputs-btn" in root_resp.text
     assert "sidebar-backdrop" in root_resp.text
     assert "resume-char-count" in root_resp.text
@@ -76,6 +77,7 @@ def test_static_frontend_and_health_and_demo() -> None:
     assert css_resp.status_code == 200
     assert ".hero-box" in css_resp.text
     assert ".sidebar-backdrop" in css_resp.text
+    assert ".fetch-progress" in css_resp.text
     assert ".has-note" in css_resp.text
     assert ".doc-viewer" in css_resp.text
     assert "@media print" in css_resp.text
@@ -84,6 +86,7 @@ def test_static_frontend_and_health_and_demo() -> None:
     assert js_resp.status_code == 200
     assert "/api/review/stream" in js_resp.text
     assert "renderSafeMarkdown" in js_resp.text
+    assert "renderFetchProgressHtml" in js_resp.text
     assert "buildGithubUrl" in js_resp.text
     assert "copy-bullet-btn" in js_resp.text
     assert "updateResumeCharCounter" in js_resp.text

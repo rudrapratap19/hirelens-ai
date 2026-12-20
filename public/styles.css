@@ -68,6 +68,10 @@ html, body {
   from { stroke-dashoffset: 314; }
 }
 
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
 /* App Shell */
 .app-shell {
   display: flex;
@@ -466,9 +470,83 @@ html, body {
   justify-content: space-between;
   align-items: center;
   gap: 0.5rem;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   margin-top: 0.5rem;
   margin-bottom: 0.35rem;
+}
+
+.pdf-ready-meta {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.clear-resume-btn {
+  flex-shrink: 0;
+}
+
+.label-with-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.label-inline-link {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.label-inline-link:hover {
+  text-decoration: underline;
+}
+
+.fetch-progress {
+  margin-top: 0.45rem;
+  margin-bottom: 0.4rem;
+  padding: 0.5rem 0.72rem;
+  border-radius: 10px;
+  border: 1px solid var(--primary-border);
+  background: var(--primary-soft);
+  color: #3730A3;
+  font-size: 0.81rem;
+  font-weight: 600;
+  animation: fadeSlideUp 0.2s ease-out both;
+}
+
+.fetch-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.38rem;
+}
+
+.mini-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #C7D2FE;
+  border-top-color: var(--primary);
+  flex-shrink: 0;
+  animation: spin 0.75s linear infinite;
+}
+
+.fetch-shimmer-track {
+  height: 4px;
+  border-radius: 999px;
+  background: #DCE4FE;
+  overflow: hidden;
+}
+
+.fetch-shimmer-bar {
+  width: 55%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), #0EA5E9, var(--primary));
+  background-size: 200% 100%;
+  animation: shimmerSweep 1.2s linear infinite;
 }
 
 .bullet-card-head {

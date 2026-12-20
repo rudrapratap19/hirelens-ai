@@ -51,6 +51,10 @@ _NEXT_DATA_SCRIPT_RE = re.compile(
     r"<script\b[^>]*\bid\s*=\s*[\"']__NEXT_DATA__[\"'][^>]*>(.*?)</script>",
     re.IGNORECASE | re.DOTALL,
 )
+_DOVER_JOB_PATH_RE = re.compile(
+    r"^/(?:apply/)?(?:([^/]+)/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/?$",
+    re.IGNORECASE,
+)
 
 _IGNORED_HTML_TAGS = frozenset(
     {"script", "style", "noscript", "svg", "nav", "header", "footer", "aside"}
@@ -77,7 +81,7 @@ class JobFetchResult(BaseModel):
     title: str | None = None
     company: str | None = None
     text: str = ""
-    extraction_method: Literal["jsonld", "nextdata", "html", "none"] = "none"
+    extraction_method: Literal["jsonld", "nextdata", "api", "html", "none"] = "none"
     error: str | None = None
 
 
@@ -535,6 +539,141 @@ def _extract_next_data_job_posting(
     return None, None, ""
 
 
+def _extract_dover_job_posting(
+    raw_url: str,
+    *,
+    max_chars: int,
+    max_bytes: int,
+    transport: httpx.BaseTransport | None = None,
+    resolver: DnsResolver | None = None,
+) -> JobFetchResult | None:
+    """Fetch public Dover job postings via Dover's unauthenticated careers JSON endpoints."""
+    parsed = urlparse(raw_url)
+    host = (parsed.hostname or "").lower()
+    if host not in ("jobs.dover.com", "app.dover.com"):
+        return None
+    match = _DOVER_JOB_PATH_RE.match(parsed.path or "")
+    if not match:
+        return None
+
+    slug, job_id = match.group(1), match.group(2)
+    api_headers = {
+        "User-Agent": _BROWSER_HEADERS["User-Agent"],
+        "Accept": "application/json",
+    }
+    jd_api_url = f"https://app.dover.com/api/v1/jobs/{job_id}/get_job_description"
+    try:
+        _, jd_resp = _fetch_with_safe_redirects(
+            jd_api_url,
+            headers=api_headers,
+            timeout=8.0,
+            max_bytes=max_bytes,
+            transport=transport,
+            resolver=resolver,
+        )
+    except (ValueError, httpx.HTTPError):
+        return None
+
+    if jd_resp.status_code != 200:
+        return None
+    try:
+        jd_payload = jd_resp.json()
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(jd_payload, dict):
+        return None
+
+    body_parts: list[str] = []
+    for key in ("user_facing_description", "user_provided_description"):
+        val = jd_payload.get(key)
+        if isinstance(val, str) and val.strip():
+            cleaned = _html_to_clean_text(val)
+            if cleaned:
+                body_parts.append(cleaned)
+                break
+
+    if not body_parts and isinstance(jd_payload.get("generated_description"), dict):
+        gen = jd_payload["generated_description"]
+        for sec_key in (
+            "about_the_role",
+            "job_mandates",
+            "qualifications",
+            "about_the_company",
+            "additional_information",
+        ):
+            sec_val = gen.get(sec_key)
+            if isinstance(sec_val, str) and sec_val.strip():
+                body_parts.append(_html_to_clean_text(sec_val))
+
+    body_text = "\n\n".join(p for p in body_parts if p).strip()
+    if len(body_text) < _MIN_EXTRACTED_JD_CHARS:
+        return None
+
+    company: str | None = None
+    title: str | None = None
+    if slug:
+        try:
+            _, slug_resp = _fetch_with_safe_redirects(
+                f"https://app.dover.com/api/v1/careers-page-slug/{slug}",
+                headers=api_headers,
+                timeout=6.0,
+                max_bytes=max_bytes,
+                transport=transport,
+                resolver=resolver,
+            )
+            if slug_resp.status_code == 200:
+                slug_data = slug_resp.json()
+                if isinstance(slug_data, dict):
+                    company = str(slug_data.get("name") or "").strip() or None
+                    client_id = str(slug_data.get("id") or "").strip()
+                    if client_id:
+                        _, jobs_resp = _fetch_with_safe_redirects(
+                            f"https://app.dover.com/api/v1/careers-page/{client_id}/jobs",
+                            headers=api_headers,
+                            timeout=6.0,
+                            max_bytes=max_bytes,
+                            transport=transport,
+                            resolver=resolver,
+                        )
+                        if jobs_resp.status_code == 200:
+                            jobs_data = jobs_resp.json()
+                            items = (
+                                jobs_data.get("results", [])
+                                if isinstance(jobs_data, dict)
+                                else jobs_data
+                            )
+                            if isinstance(items, list):
+                                for job_item in items:
+                                    if isinstance(job_item, dict) and str(job_item.get("id") or "").lower() == job_id.lower():
+                                        title = str(job_item.get("title") or "").strip() or None
+                                        break
+        except (ValueError, httpx.HTTPError, TypeError):
+            pass
+
+    header = ""
+    first_line = body_text.splitlines()[0].lower() if body_text else ""
+    if title and title.lower() not in first_line:
+        header = f"{title} — {company}" if company else title
+    elif company and company.lower() not in first_line:
+        header = company
+
+    full_text = f"{header}\n\n{body_text}" if header else body_text
+    return JobFetchResult(
+        source_url=raw_url,
+        resolved_url=raw_url,
+        title=title,
+        company=company,
+        text=full_text[:max_chars].rstrip(),
+        extraction_method="api",
+    )
+
+
+def _looks_like_boilerplate_shell(cleaned_text: str) -> bool:
+    """Detect client-side SPA marketing/crawler shells that contain no real job text."""
+    lowered = cleaned_text.lower()
+    return "this is the dover web app" in lowered and "dover is a recruiting platform" in lowered
+
+
 def fetch_job_description(
     url: str,
     *,
@@ -547,6 +686,21 @@ def fetch_job_description(
     raw_url = url.strip()
     if not raw_url:
         return JobFetchResult(source_url=url, resolved_url="", error="Please enter a job link URL.")
+
+    try:
+        validate_public_http_url(raw_url, resolver=resolver)
+    except ValueError as exc:
+        return JobFetchResult(source_url=url, resolved_url=raw_url, error=str(exc))
+
+    dover_res = _extract_dover_job_posting(
+        raw_url,
+        max_chars=max_chars,
+        max_bytes=max_html_bytes,
+        transport=transport,
+        resolver=resolver,
+    )
+    if dover_res is not None:
+        return dover_res
 
     try:
         final_url, response = _fetch_with_safe_redirects(
@@ -615,7 +769,7 @@ def fetch_job_description(
         )
 
     cleaned_text = _html_to_clean_text(raw_html)
-    if len(cleaned_text) < _MIN_EXTRACTED_JD_CHARS:
+    if len(cleaned_text) < _MIN_EXTRACTED_JD_CHARS or _looks_like_boilerplate_shell(cleaned_text):
         return JobFetchResult(
             source_url=url,
             resolved_url=final_url,

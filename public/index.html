@@ -8,7 +8,7 @@
     rel="icon"
     href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔍</text></svg>"
   />
-  <link rel="stylesheet" href="/styles.css?v=8" />
+  <link rel="stylesheet" href="/styles.css?v=9" />
 </head>
 <body>
   <div class="app-shell">
@@ -155,7 +155,10 @@
             placeholder="Paste the job description requirements here, or fetch from a link above..."
           ></textarea>
 
-          <label class="field-label" for="github-input">GitHub Username (optional)</label>
+          <div class="label-with-link">
+            <label class="field-label" for="github-input" style="margin-bottom:0;">GitHub Username (optional)</label>
+            <a id="github-input-link" class="label-inline-link hidden" target="_blank" rel="noopener noreferrer">Open profile ↗</a>
+          </div>
           <input
             type="text"
             id="github-input"
@@ -246,6 +249,6 @@
 
   <div id="print-root" class="print-only" aria-hidden="true"></div>
   <div class="toast hidden" id="toast"></div>
-  <script src="/app.js?v=8"></script>
+  <script src="/app.js?v=9"></script>
 </body>
 </html>

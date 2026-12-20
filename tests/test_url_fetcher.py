@@ -334,3 +334,57 @@ def test_url_fetcher_extracts_nextjs_next_data_job_posting() -> None:
     assert res.company == "Stimuler"
     assert "Build voice AI evaluation pipelines" in res.text
     assert "- 3+ years Python backend" in res.text
+
+
+def test_url_fetcher_extracts_dover_api_job_posting_and_rejects_dover_spa_shell() -> None:
+    """Fetches public Dover ATS postings via Dover API and rejects generic Dover marketing shell."""
+    job_uuid = "a432069e-4a77-407b-b21e-84328059f424"
+
+    def _dover_handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if f"/api/v1/jobs/{job_uuid}/get_job_description" in url_str:
+            return httpx.Response(
+                200,
+                json={
+                    "user_provided_description": (
+                        "<h1>Flutter Developer Intern — Stimuler</h1>"
+                        "<p>Work on our consumer speech AI mobile app serving 4M+ users globally.</p>"
+                        "<ul><li>Strong Dart and Flutter fundamentals</li><li>REST API integration</li></ul>"
+                    )
+                },
+            )
+        if "/api/v1/careers-page-slug/Stimuler" in url_str:
+            return httpx.Response(200, json={"id": "client-1", "name": "Stimuler"})
+        if "/api/v1/careers-page/client-1/jobs" in url_str:
+            return httpx.Response(200, json=[{"id": job_uuid, "title": "Flutter Intern"}])
+        return httpx.Response(404)
+
+    res = fetch_job_description(
+        f"https://jobs.dover.com/Stimuler/{job_uuid}",
+        transport=httpx.MockTransport(_dover_handler),
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert res.error is None
+    assert res.extraction_method == "api"
+    assert res.company == "Stimuler"
+    assert res.title == "Flutter Intern"
+    assert "consumer speech AI mobile app" in res.text
+
+    # When Dover API is unavailable and HTML fallback sees only Dover's hidden crawler boilerplate, reject cleanly
+    shell_html = (
+        "<html><body><main>"
+        "<h1>Dover</h1>"
+        "<p>This is the Dover web app, where hiring teams and recruiters sign in. "
+        "Dover is a recruiting platform: a free AI-powered applicant tracking system (ATS) "
+        "and a marketplace of vetted fractional recruiters and experts.</p>"
+        "<ul><li>Dover website</li><li>Pricing</li><li>Free ATS</li></ul>"
+        "</main></body></html>"
+    )
+    shell_res = fetch_job_description(
+        "https://jobs.dover.com/Stimuler/other",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, headers={"content-type": "text/html"}, text=shell_html)
+        ),
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert shell_res.error is not None and "copy-paste" in shell_res.error.lower()

@@ -508,7 +508,15 @@ with col_right, st.container(height=445, border=True):
             method_label = (
                 "structured JobPosting JSON-LD"
                 if jd_res.extraction_method == "jsonld"
-                else "cleaned webpage text"
+                else (
+                    "Next.js job metadata"
+                    if jd_res.extraction_method == "nextdata"
+                    else (
+                        "structured ATS job API"
+                        if jd_res.extraction_method == "api"
+                        else "cleaned webpage text"
+                    )
+                )
             )
             st.session_state["jd_fetch_notice"] = (
                 f"Fetched via {method_label} ({len(jd_res.text):,} chars) — review or edit below."
