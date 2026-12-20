@@ -95,6 +95,16 @@ html, body {
   inset: 0;
   background: rgba(15, 23, 42, 0.42);
   z-index: 35;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.25s ease, visibility 0.25s ease;
+}
+
+.sidebar-backdrop.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 @media (min-width: 961px) {
@@ -299,12 +309,47 @@ html, body {
   border-color: var(--success-border);
 }
 
-/* Inputs Grid */
+/* Inputs Grid & Smooth Collapse */
+.input-collapse-wrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+  margin-bottom: 0.95rem;
+  transition:
+    grid-template-rows 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.25s ease,
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    margin-bottom 0.34s ease;
+}
+
+.input-collapse-wrap.is-collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-8px);
+  margin-bottom: 0;
+  pointer-events: none;
+}
+
+.input-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .input-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.25rem;
-  margin-bottom: 0.95rem;
+  margin-bottom: 0;
+}
+
+.chev-icon {
+  display: inline-block;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#toggle-inputs-btn.is-collapsed .chev-icon {
+  transform: rotate(180deg);
 }
 
 @media (max-width: 960px) {
@@ -319,6 +364,14 @@ html, body {
     height: 100vh;
     overflow-y: auto;
     box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    transform: translateX(0);
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.28s ease;
+  }
+  .sidebar.collapsed {
+    display: flex;
+    transform: translateX(-105%);
+    visibility: hidden;
+    pointer-events: none;
   }
   .input-card {
     height: auto;
@@ -465,6 +518,10 @@ html, body {
   font-weight: 600;
 }
 
+.mode-panel:not(.hidden) {
+  animation: fadeSlideUp 0.18s ease-out both;
+}
+
 .pdf-ready-row {
   display: flex;
   justify-content: space-between;
@@ -473,6 +530,7 @@ html, body {
   flex-wrap: nowrap;
   margin-top: 0.5rem;
   margin-bottom: 0.35rem;
+  animation: fadeSlideUp 0.2s ease-out both;
 }
 
 .pdf-ready-meta {
@@ -590,10 +648,12 @@ html, body {
 
 #upload-status-area .preview-box {
   height: 205px;
+  animation: fadeSlideUp 0.22s ease-out both;
 }
 
 #drive-status-area .preview-box {
   height: 155px;
+  animation: fadeSlideUp 0.22s ease-out both;
 }
 
 /* Buttons */
@@ -604,8 +664,12 @@ html, body {
   font-weight: 600;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
   white-space: nowrap;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .btn:disabled {
@@ -876,6 +940,16 @@ html, body {
   border: 1px solid var(--border);
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
   min-height: 104px;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.guide-card:hover,
+.kpi-card:hover,
+.ring-card:hover,
+.evidence-card:hover,
+.rewrite-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
 }
 
 .guide-step {
@@ -897,6 +971,14 @@ html, body {
   margin-bottom: 1rem;
 }
 
+.kpi-grid > * {
+  animation: fadeSlideUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kpi-grid > *:nth-child(2) { animation-delay: 50ms; }
+.kpi-grid > *:nth-child(3) { animation-delay: 100ms; }
+.kpi-grid > *:nth-child(4) { animation-delay: 150ms; }
+
 @media (max-width: 900px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -908,6 +990,7 @@ html, body {
   border: 1px solid var(--border);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
   min-height: 114px;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .kpi-label { font-size: 0.78rem; color: var(--text-subtle); margin-bottom: 0.3rem; font-weight: 500; }
@@ -924,6 +1007,7 @@ html, body {
   border: 1px solid var(--border);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
   min-height: 114px;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .ring-svg { width: 84px; height: 84px; transform: rotate(-90deg); flex-shrink: 0; }
@@ -998,6 +1082,7 @@ html, body {
   padding: 0.75rem 0.9rem;
   margin-bottom: 0.6rem;
   background: var(--bg);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .status-pill {
@@ -1050,6 +1135,7 @@ html, body {
   padding: 0.95rem 1.05rem;
   margin-bottom: 0.85rem;
   background: var(--bg);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .seg-btn.has-note {
@@ -1106,6 +1192,18 @@ a.repo-chip:hover {
   font-weight: 600;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
   z-index: 60;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(14px) scale(0.98);
+  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s ease;
+}
+
+.toast.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
 }
 
 /* Report & Deliverable Viewer (Tab 5) */
@@ -1317,6 +1415,16 @@ a.repo-chip:hover {
   justify-content: center;
   padding: 1.25rem;
   z-index: 80;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.22s ease, visibility 0.22s ease;
+}
+
+.doc-modal-backdrop.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .doc-modal {
@@ -1329,6 +1437,14 @@ a.repo-chip:hover {
   flex-direction: column;
   box-shadow: 0 24px 56px rgba(15, 23, 42, 0.28);
   overflow: hidden;
+  opacity: 0;
+  transform: translateY(12px) scale(0.97);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.doc-modal-backdrop.is-open .doc-modal {
+  opacity: 1;
+  transform: translateY(0) scale(1);
 }
 
 .doc-modal-header {
@@ -1390,5 +1506,13 @@ a.repo-chip:hover {
 
   .doc-viewer-print .md-table-wrap {
     overflow: visible;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

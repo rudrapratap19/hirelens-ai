@@ -97,9 +97,9 @@ function escapeHtml(value) {
 function showToast(message) {
   const toast = document.getElementById("toast");
   toast.textContent = message;
-  toast.classList.remove("hidden");
+  toast.classList.add("is-visible");
   window.clearTimeout(showToast._timer);
-  showToast._timer = window.setTimeout(() => toast.classList.add("hidden"), 3500);
+  showToast._timer = window.setTimeout(() => toast.classList.remove("is-visible"), 3500);
 }
 
 function extractPlaceholders(text) {
@@ -1175,15 +1175,15 @@ function renderDocModal() {
 function openDocModal() {
   lastFocusedBeforeModal = document.activeElement;
   renderDocModal();
-  document.getElementById("doc-modal-backdrop").classList.remove("hidden");
+  document.getElementById("doc-modal-backdrop").classList.add("is-open");
   document.body.style.overflow = "hidden";
   document.getElementById("close-doc-modal-btn")?.focus();
 }
 
 function closeDocModal() {
   const backdrop = document.getElementById("doc-modal-backdrop");
-  if (!backdrop.classList.contains("hidden")) {
-    backdrop.classList.add("hidden");
+  if (backdrop.classList.contains("is-open")) {
+    backdrop.classList.remove("is-open");
     document.body.style.overflow = "";
     if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === "function") {
       lastFocusedBeforeModal.focus();
@@ -1256,10 +1256,22 @@ function renderExportTab() {
 
 function setInputsCollapsed(collapsed) {
   state.inputsCollapsed = Boolean(collapsed);
-  document.getElementById("input-grid")?.classList.toggle("hidden", state.inputsCollapsed);
+  const wrap = document.getElementById("input-collapse-wrap");
+  if (wrap) {
+    wrap.classList.toggle("is-collapsed", state.inputsCollapsed);
+    wrap.setAttribute("aria-hidden", String(state.inputsCollapsed));
+    if ("inert" in wrap) wrap.inert = state.inputsCollapsed;
+  }
   const toggleBtn = document.getElementById("toggle-inputs-btn");
   if (toggleBtn) {
-    toggleBtn.textContent = state.inputsCollapsed ? "▼ Edit Inputs" : "▲ Hide Inputs";
+    toggleBtn.classList.toggle("is-collapsed", state.inputsCollapsed);
+    toggleBtn.setAttribute("aria-expanded", String(!state.inputsCollapsed));
+    const labelEl = toggleBtn.querySelector(".toggle-inputs-label");
+    if (labelEl) {
+      labelEl.textContent = state.inputsCollapsed ? "Edit Inputs" : "Hide Inputs";
+    } else {
+      toggleBtn.textContent = state.inputsCollapsed ? "▼ Edit Inputs" : "▲ Hide Inputs";
+    }
   }
 }
 
@@ -1592,7 +1604,7 @@ function setSidebarOpen(open) {
   sidebar.classList.toggle("collapsed", !open);
   openBtn.classList.toggle("hidden", open);
   if (backdrop) {
-    backdrop.classList.toggle("hidden", !open || window.innerWidth > 960);
+    backdrop.classList.toggle("is-open", open && window.innerWidth <= 960);
   }
 }
 
