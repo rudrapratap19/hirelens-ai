@@ -12,6 +12,44 @@ const PIPELINE_STAGES = [
 
 const PLACEHOLDER_RE = /\[[^\]]+\]/g;
 
+const FALLBACK_DEMO = {
+  resume_text: `Alex Rivera
+Senior Backend & AI Platform Engineer | San Francisco, CA
+Email: alex.rivera@example.com | GitHub: https://github.com/octocat
+
+SUMMARY
+Backend engineer with 4 years of experience building Python APIs, async data pipelines,
+and containerized services.
+
+EXPERIENCE
+CloudScale Systems — Backend Engineer (2023 - Present)
+- Built FastAPI microservices and PostgreSQL data models for customer analytics.
+- Deployed containerized workloads using Docker and GitHub Actions CI/CD.
+- Worked on caching and query tuning for internal reporting dashboards.
+
+DataPulse Labs — Junior Software Engineer (2021 - 2023)
+- Maintained ETL scripts in Python and automated weekly CSV ingestion jobs.
+- Assisted senior engineers with unit testing and API documentation.
+
+PROJECTS
+- TaskQueue Engine: Built a lightweight async task runner in Python and Redis.
+
+EDUCATION
+B.S. in Computer Science, State University (2021)
+
+SKILLS
+Python, FastAPI, PostgreSQL, Docker, Redis, Git, Pytest, REST APIs`,
+  job_description: `Senior Python Backend Engineer (AI Platform)
+
+Requirements:
+- Must have 4+ years of production Python backend experience (FastAPI or Django).
+- Strong PostgreSQL query optimization and schema design experience.
+- Experience deploying containerized workloads with Docker and Kubernetes.
+- Experience designing LLM / agentic workflows (LangGraph or LangChain) is a strong plus.
+- Proven track record of measurable latency or reliability improvements in production systems.`,
+  github_username: "octocat",
+};
+
 const state = {
   health: null,
   inputMode: "Upload PDF",
@@ -776,25 +814,30 @@ function resetReview() {
   renderDashboard();
 }
 
-async function handleLoadDemo() {
-  try {
-    const res = await fetch("/api/demo");
-    const data = await res.json();
-    switchInputMode("Paste Text");
-    document.getElementById("resume-text-input").value = data.resume_text || "";
-    document.getElementById("jd-input").value = data.job_description || "";
-    document.getElementById("github-input").value = data.github_username || "";
-    document.getElementById("drive-url-input").value = "";
-    document.getElementById("jd-url-input").value = "";
-    document.getElementById("jd-fetch-status").innerHTML = "";
-    document.getElementById("drive-status-area").innerHTML = "";
-    state.driveExtraction = null;
-    state.uploadExtraction = null;
-    state.partialNotice = null;
-    showToast("Sample resume & JD loaded!");
-  } catch {
-    showToast("Could not load sample preset.");
+function handleLoadDemo() {
+  const data = FALLBACK_DEMO;
+
+  switchInputMode("Paste Text");
+  document.getElementById("resume-text-input").value = data.resume_text || "";
+  document.getElementById("jd-input").value = data.job_description || "";
+  document.getElementById("github-input").value = data.github_username || "";
+  document.getElementById("drive-url-input").value = "";
+  document.getElementById("jd-url-input").value = "";
+  document.getElementById("jd-fetch-status").innerHTML = "";
+  document.getElementById("drive-status-area").innerHTML = "";
+  document.getElementById("upload-status-area").innerHTML = "";
+  document.getElementById("run-alert-area").innerHTML = "";
+  const pdfInput = document.getElementById("pdf-file-input");
+  if (pdfInput) pdfInput.value = "";
+  state.driveExtraction = null;
+  state.uploadExtraction = null;
+  state.partialNotice = null;
+
+  if (window.innerWidth <= 960) {
+    document.getElementById("sidebar").classList.add("collapsed");
+    document.getElementById("open-sidebar-btn").classList.remove("hidden");
   }
+  showToast("Sample resume & JD loaded!");
 }
 
 async function runReviewStream() {

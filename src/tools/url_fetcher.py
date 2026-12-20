@@ -233,9 +233,15 @@ def _fetch_with_safe_redirects(
                             f"Downloaded content exceeds the {max_bytes // (1024 * 1024)} MB safety limit."
                         )
 
+                # `iter_bytes()` already decompressed gzip/deflate/br streams, so strip
+                # `content-encoding` before building the materialized Response to avoid
+                # double-decompression `zlib Error -3` when reading `.content`/`.text`.
+                clean_headers = response.headers.copy()
+                clean_headers.pop("content-encoding", None)
+                clean_headers.pop("content-length", None)
                 materialized = httpx.Response(
                     status_code=response.status_code,
-                    headers=response.headers,
+                    headers=clean_headers,
                     content=bytes(chunks),
                     request=response.request,
                 )

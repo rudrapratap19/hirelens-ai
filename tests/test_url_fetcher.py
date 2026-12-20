@@ -269,3 +269,31 @@ def test_url_fetcher_aborts_chunked_oversized_stream_without_content_length() ->
         resolver=_PUBLIC_RESOLVER,
     )
     assert res.error is not None and "limit" in res.error.lower()
+
+
+def test_url_fetcher_handles_gzip_encoded_job_pages_without_double_decompress() -> None:
+    """Strips content-encoding after iter_bytes() decompression so zlib Error -3 never occurs."""
+    import gzip
+
+    raw_html = (
+        "<html><body><h1>AI Platform Engineer</h1>"
+        "<p>Build distributed Python, FastAPI, PostgreSQL, and LangGraph multi-agent services "
+        "with automated CI/CD, observability, and deterministic rubric evaluation pipelines.</p>"
+        "</body></html>"
+    )
+    compressed = gzip.compress(raw_html.encode("utf-8"))
+    transport = httpx.MockTransport(
+        lambda _req: httpx.Response(
+            200,
+            headers={"content-type": "text/html", "content-encoding": "gzip"},
+            content=compressed,
+        )
+    )
+    res = fetch_job_description(
+        "https://jobs.dover.com/Stimuler/123",
+        transport=transport,
+        resolver=_PUBLIC_RESOLVER,
+    )
+    assert res.error is None
+    assert res.extraction_method == "html"
+    assert "AI Platform Engineer" in res.text
