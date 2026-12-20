@@ -67,9 +67,12 @@ const state = {
   activeTab: "scorecard",
   exportDoc: "report",
   exportMode: "formatted",
+  autoFilledGithub: "",
   isRunning: false,
   hostRunsUsed: 0,
 };
+
+let lastFocusedBeforeModal = null;
 
 async function readJsonSafe(res) {
   const raw = await res.text();
@@ -201,12 +204,53 @@ async function loadHealth() {
     state.provider = state.health.provider || "gemini";
     state.hostRunsUsed = Number(state.health.host_runs_used || 0);
     renderQuotaAndStack();
+    updateResumeCharCounter();
   } catch {
     document.getElementById("quota-box").textContent = "Could not reach /api/health.";
   }
 }
 
-function renderPdfReadyBanner(containerId, hintId, pdfRes) {
+function updateResumeCharCounter() {
+  const el = document.getElementById("resume-char-count");
+  if (!el) return;
+  const maxChars = Number(state.health?.max_resume_chars || 12000);
+  const len = getActiveResumeInput().text.trim().length;
+  const isOver = len > maxChars;
+  el.classList.toggle("warn", isOver);
+  el.textContent = isOver
+    ? `${len.toLocaleString()} / ${maxChars.toLocaleString()} chars (excess will be trimmed on run)`
+    : `${len.toLocaleString()} / ${maxChars.toLocaleString()} chars`;
+}
+
+function maybeAutoFillGithub(detectedUsername) {
+  const ghInput = document.getElementById("github-input");
+  if (detectedUsername && !ghInput.value.trim()) {
+    ghInput.value = detectedUsername;
+    state.autoFilledGithub = detectedUsername;
+  }
+}
+
+function clearResumeSource(sourceType) {
+  if (state.isRunning) return;
+  if (sourceType === "upload") {
+    state.uploadExtraction = null;
+    const pdfInput = document.getElementById("pdf-file-input");
+    if (pdfInput) pdfInput.value = "";
+    renderPdfReadyBanner("upload-status-area", "upload-hint", null, "upload");
+  } else if (sourceType === "drive") {
+    state.driveExtraction = null;
+    document.getElementById("drive-url-input").value = "";
+    renderPdfReadyBanner("drive-status-area", "drive-hint", null, "drive");
+  }
+  const ghInput = document.getElementById("github-input");
+  if (state.autoFilledGithub && ghInput && ghInput.value.trim() === state.autoFilledGithub) {
+    ghInput.value = "";
+    state.autoFilledGithub = "";
+  }
+  updateResumeCharCounter();
+}
+
+function renderPdfReadyBanner(containerId, hintId, pdfRes, sourceType) {
   const container = document.getElementById(containerId);
   const hint = document.getElementById(hintId);
   if (!pdfRes) {
@@ -218,23 +262,32 @@ function renderPdfReadyBanner(containerId, hintId, pdfRes) {
   const ghLabel = pdfRes.detected_github_username || "none detected";
   const preview = (pdfRes.raw_text || "").slice(0, 2500);
   container.innerHTML = `
-    <div class="alert alert-success" style="margin-top:0.5rem;margin-bottom:0.35rem;">
-      PDF Ready ✓ · <strong>${Number(pdfRes.page_count || 1)}</strong> page(s) ·
-      <strong>${(pdfRes.extracted_links || []).length}</strong> link(s) ·
-      GitHub: <code>${escapeHtml(ghLabel)}</code>
+    <div class="alert alert-success pdf-ready-row">
+      <span>
+        PDF Ready ✓ · <strong>${Number(pdfRes.page_count || 1)}</strong> page(s) ·
+        <strong>${(pdfRes.extracted_links || []).length}</strong> link(s) ·
+        GitHub: <code>${escapeHtml(ghLabel)}</code>
+      </span>
+      <button type="button" class="btn btn-secondary btn-compact clear-resume-btn" title="Clear extracted PDF">✕ Clear</button>
     </div>
     <div class="preview-box">${escapeHtml(preview)}</div>
   `;
+  container.querySelector(".clear-resume-btn")?.addEventListener("click", () => {
+    clearResumeSource(sourceType);
+  });
 }
 
 async function handlePdfUpload(file) {
-  if (!file) return;
+  if (!file || state.isRunning) return;
+  const fileInput = document.getElementById("pdf-file-input");
   const statusArea = document.getElementById("upload-status-area");
   const maxBytes = Number(state.health?.max_pdf_bytes || 4 * 1024 * 1024);
   if (file.size > maxBytes) {
     state.uploadExtraction = null;
     document.getElementById("upload-hint").classList.add("hidden");
     statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">PDF exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.</div>`;
+    if (fileInput) fileInput.value = "";
+    updateResumeCharCounter();
     return;
   }
 
@@ -248,21 +301,27 @@ async function handlePdfUpload(file) {
     if (!res.ok) throw new Error(data.detail || "Could not read PDF.");
 
     state.uploadExtraction = data;
-    renderPdfReadyBanner("upload-status-area", "upload-hint", data);
-    const ghInput = document.getElementById("github-input");
-    if (data.detected_github_username && !ghInput.value.trim()) {
-      ghInput.value = data.detected_github_username;
-    }
+    renderPdfReadyBanner("upload-status-area", "upload-hint", data, "upload");
+    maybeAutoFillGithub(data.detected_github_username);
   } catch (err) {
     state.uploadExtraction = null;
     document.getElementById("upload-hint").classList.add("hidden");
     statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">Could not read PDF: ${escapeHtml(err.message)}</div>`;
+  } finally {
+    if (fileInput) fileInput.value = "";
+    updateResumeCharCounter();
   }
 }
 
 async function handleFetchDrive() {
+  if (state.isRunning) return;
   const url = (document.getElementById("drive-url-input").value || "").trim();
   const statusArea = document.getElementById("drive-status-area");
+  if (!url) {
+    statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">Please paste a public Google Drive or Google Docs link first.</div>`;
+    return;
+  }
+
   const btn = document.getElementById("fetch-drive-btn");
   btn.disabled = true;
   statusArea.innerHTML = `<div class="muted-caption">Downloading &amp; parsing resume PDF...</div>`;
@@ -277,23 +336,27 @@ async function handleFetchDrive() {
     if (!res.ok) throw new Error(data.detail || "Could not extract resume PDF.");
 
     state.driveExtraction = data;
-    renderPdfReadyBanner("drive-status-area", "drive-hint", data);
-    const ghInput = document.getElementById("github-input");
-    if (data.detected_github_username && !ghInput.value.trim()) {
-      ghInput.value = data.detected_github_username;
-    }
+    renderPdfReadyBanner("drive-status-area", "drive-hint", data, "drive");
+    maybeAutoFillGithub(data.detected_github_username);
   } catch (err) {
     state.driveExtraction = null;
     document.getElementById("drive-hint").classList.add("hidden");
     statusArea.innerHTML = `<div class="alert alert-error" style="margin-top:0.5rem;">${escapeHtml(err.message)}</div>`;
   } finally {
     btn.disabled = false;
+    updateResumeCharCounter();
   }
 }
 
 async function handleFetchJd() {
+  if (state.isRunning) return;
   const url = (document.getElementById("jd-url-input").value || "").trim();
   const statusEl = document.getElementById("jd-fetch-status");
+  if (!url) {
+    statusEl.innerHTML = `<div class="alert alert-error">Please paste a job posting URL first.</div>`;
+    return;
+  }
+
   const btn = document.getElementById("fetch-jd-btn");
   btn.disabled = true;
   statusEl.innerHTML = `<div class="muted-caption">Fetching job description...</div>`;
@@ -600,7 +663,10 @@ function renderRewriterTab() {
 
       return `
         <div class="rewrite-card">
-          <div style="font-weight:700;margin-bottom:0.45rem;">Bullet ${idx + 1}</div>
+          <div class="bullet-card-head">
+            <span style="font-weight:700;">Bullet ${idx + 1}</span>
+            <button type="button" class="btn btn-secondary btn-compact copy-bullet-btn" data-rw-idx="${idx}" title="Copy customized bullet">📋 Copy Bullet</button>
+          </div>
           <div class="two-col">
             <div>
               <div class="field-label">Original</div>
@@ -620,6 +686,18 @@ function renderRewriterTab() {
     .join("");
 
   panel.innerHTML = `${banner}<div class="scroll-panel">${cardsHtml}</div>`;
+
+  panel.querySelectorAll(".copy-bullet-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.rwIdx);
+      const customized = applyPlaceholders(rewrites[idx].rewritten_xyz, state.placeholderValues[idx] || {});
+      const rem = extractPlaceholders(customized);
+      const msg = rem.length
+        ? "Copied draft bullet (still contains [placeholders])."
+        : "Bullet copied to clipboard!";
+      copyTextToClipboard(customized, msg);
+    });
+  });
 
   panel.querySelectorAll(".ph-input").forEach((inp) => {
     inp.addEventListener("input", () => {
@@ -884,14 +962,88 @@ function buildActiveDocHtml(doc) {
   return `<article class="doc-viewer">${renderSafeMarkdown(doc.content)}</article>`;
 }
 
-function openDocModal() {
+function renderDocSwitcherHtml(activeKey) {
+  return `
+    <div class="segmented-bar" role="tablist" aria-label="Deliverable preview selector">
+      <button type="button" class="seg-btn ${activeKey === "report" ? "active" : ""}" data-export-doc="report">📄 Full Report</button>
+      <button type="button" class="seg-btn ${activeKey === "notes" ? "active" : ""}" data-export-doc="notes">📝 My Bullets &amp; Prep</button>
+      <button type="button" class="seg-btn ${activeKey === "json" ? "active" : ""}" data-export-doc="json">🧾 Structured JSON</button>
+    </div>
+  `;
+}
+
+function bindDocSwitcherButtons(container, onChange) {
+  container.querySelectorAll("[data-export-doc]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.exportDoc = btn.dataset.exportDoc;
+      onChange();
+    });
+  });
+}
+
+function renderModeToggleHtml(isJson) {
+  if (isJson) return "";
+  return `
+    <div class="segmented-bar" role="group" aria-label="View mode">
+      <button type="button" class="seg-btn ${state.exportMode === "formatted" ? "active" : ""}" data-export-mode="formatted">Formatted</button>
+      <button type="button" class="seg-btn ${state.exportMode === "raw" ? "active" : ""}" data-export-mode="raw">Raw</button>
+    </div>
+  `;
+}
+
+function bindModeToggleButtons(container, onChange) {
+  container.querySelectorAll("[data-export-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.exportMode = btn.dataset.exportMode;
+      onChange();
+    });
+  });
+}
+
+async function copyTextToClipboard(text, successMsg = "Copied to clipboard!") {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(successMsg);
+  } catch {
+    showToast("Clipboard copy blocked — please copy manually.");
+  }
+}
+
+async function copyActiveDoc() {
   const docs = getExportDeliverables();
-  const doc = docs[state.exportDoc] || docs.report;
-  const backdrop = document.getElementById("doc-modal-backdrop");
+  const activeDoc = docs[state.exportDoc] || docs.report;
+  await copyTextToClipboard(activeDoc.content);
+}
+
+function renderDocModal() {
+  const docs = getExportDeliverables();
+  const activeKey = docs[state.exportDoc] ? state.exportDoc : "report";
+  const doc = docs[activeKey];
   document.getElementById("doc-modal-title").textContent = doc.title;
+
+  const docSlot = document.getElementById("doc-modal-doc-slot");
+  docSlot.innerHTML = renderDocSwitcherHtml(activeKey);
+  bindDocSwitcherButtons(docSlot, () => {
+    renderDocModal();
+    renderExportTab();
+  });
+
+  const modeSlot = document.getElementById("doc-modal-mode-slot");
+  modeSlot.innerHTML = renderModeToggleHtml(doc.kind === "json");
+  bindModeToggleButtons(modeSlot, () => {
+    renderDocModal();
+    renderExportTab();
+  });
+
   document.getElementById("doc-modal-body").innerHTML = buildActiveDocHtml(doc);
-  backdrop.classList.remove("hidden");
+}
+
+function openDocModal() {
+  lastFocusedBeforeModal = document.activeElement;
+  renderDocModal();
+  document.getElementById("doc-modal-backdrop").classList.remove("hidden");
   document.body.style.overflow = "hidden";
+  document.getElementById("close-doc-modal-btn")?.focus();
 }
 
 function closeDocModal() {
@@ -899,6 +1051,10 @@ function closeDocModal() {
   if (!backdrop.classList.contains("hidden")) {
     backdrop.classList.add("hidden");
     document.body.style.overflow = "";
+    if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === "function") {
+      lastFocusedBeforeModal.focus();
+    }
+    lastFocusedBeforeModal = null;
   }
 }
 
@@ -929,21 +1085,10 @@ function renderExportTab() {
     </div>
 
     <div class="viewer-toolbar">
-      <div class="segmented-bar" role="tablist" aria-label="Deliverable preview selector">
-        <button type="button" class="seg-btn ${activeKey === "report" ? "active" : ""}" data-export-doc="report">📄 Full Report</button>
-        <button type="button" class="seg-btn ${activeKey === "notes" ? "active" : ""}" data-export-doc="notes">📝 My Bullets &amp; Prep</button>
-        <button type="button" class="seg-btn ${activeKey === "json" ? "active" : ""}" data-export-doc="json">🧾 Structured JSON</button>
-      </div>
+      ${renderDocSwitcherHtml(activeKey)}
 
       <div class="viewer-actions">
-        ${
-          isJson
-            ? ""
-            : `<div class="segmented-bar" role="group" aria-label="View mode">
-                 <button type="button" class="seg-btn ${state.exportMode === "formatted" ? "active" : ""}" data-export-mode="formatted">Formatted</button>
-                 <button type="button" class="seg-btn ${state.exportMode === "raw" ? "active" : ""}" data-export-mode="raw">Raw</button>
-               </div>`
-        }
+        ${renderModeToggleHtml(isJson)}
         <button type="button" class="btn btn-secondary btn-compact" id="copy-doc-btn" title="Copy current document">📋 Copy</button>
         <button type="button" class="btn btn-secondary btn-compact" id="expand-doc-btn" title="Read in full screen">⛶ Expand</button>
         <button type="button" class="btn btn-secondary btn-compact" id="print-doc-btn" title="Print or Save as PDF">🖨️ Print / PDF</button>
@@ -965,28 +1110,11 @@ function renderExportTab() {
     downloadBlob(docs.notes.filename, docs.notes.content, docs.notes.mime);
   });
 
-  panel.querySelectorAll("[data-export-doc]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.exportDoc = btn.dataset.exportDoc;
-      renderExportTab();
-    });
-  });
+  bindDocSwitcherButtons(panel, renderExportTab);
 
-  panel.querySelectorAll("[data-export-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.exportMode = btn.dataset.exportMode;
-      renderExportTab();
-    });
-  });
+  bindModeToggleButtons(panel, renderExportTab);
 
-  document.getElementById("copy-doc-btn").addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(activeDoc.content);
-      showToast("Copied to clipboard!");
-    } catch {
-      showToast("Clipboard copy blocked — please copy manually from Raw view.");
-    }
-  });
+  document.getElementById("copy-doc-btn").addEventListener("click", copyActiveDoc);
 
   document.getElementById("expand-doc-btn").addEventListener("click", openDocModal);
   document.getElementById("print-doc-btn").addEventListener("click", printActiveDoc);
@@ -1086,9 +1214,11 @@ function switchInputMode(mode) {
   document.getElementById("panel-upload-pdf").classList.toggle("hidden", mode !== "Upload PDF");
   document.getElementById("panel-drive-link").classList.toggle("hidden", mode !== "Drive Link");
   document.getElementById("panel-paste-text").classList.toggle("hidden", mode !== "Paste Text");
+  updateResumeCharCounter();
 }
 
 function resetReview() {
+  if (state.isRunning) return;
   state.reviewResult = null;
   state.categoryBreakdown = [];
   state.elapsed = 0;
@@ -1103,32 +1233,46 @@ function resetReview() {
   document.getElementById("stepper-slot").innerHTML = "";
   document.getElementById("run-alert-area").innerHTML = "";
   renderDashboard();
+  showToast("Results cleared — update inputs or run a new review.");
 }
 
 function handleLoadDemo() {
+  if (state.isRunning) return;
   const data = FALLBACK_DEMO;
 
   switchInputMode("Paste Text");
   document.getElementById("resume-text-input").value = data.resume_text || "";
   document.getElementById("jd-input").value = data.job_description || "";
   document.getElementById("github-input").value = data.github_username || "";
+  state.autoFilledGithub = data.github_username || "";
   document.getElementById("drive-url-input").value = "";
   document.getElementById("jd-url-input").value = "";
   document.getElementById("jd-fetch-status").innerHTML = "";
-  document.getElementById("drive-status-area").innerHTML = "";
-  document.getElementById("upload-status-area").innerHTML = "";
+  renderPdfReadyBanner("drive-status-area", "drive-hint", null, "drive");
+  renderPdfReadyBanner("upload-status-area", "upload-hint", null, "upload");
   document.getElementById("run-alert-area").innerHTML = "";
   const pdfInput = document.getElementById("pdf-file-input");
   if (pdfInput) pdfInput.value = "";
   state.driveExtraction = null;
   state.uploadExtraction = null;
   state.partialNotice = null;
+  updateResumeCharCounter();
 
   if (window.innerWidth <= 960) {
-    document.getElementById("sidebar").classList.add("collapsed");
-    document.getElementById("open-sidebar-btn").classList.remove("hidden");
+    setSidebarOpen(false);
   }
   showToast("Sample resume & JD loaded!");
+}
+
+function setControlsRunning(running) {
+  const runBtn = document.getElementById("run-review-btn");
+  runBtn.disabled = running;
+  runBtn.textContent = running ? "⏳ Running HireLens Review..." : "🚀 Run HireLens Review";
+  ["new-review-btn", "load-demo-btn", "fetch-drive-btn", "fetch-jd-btn", "pdf-file-input"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = running;
+  });
+  document.getElementById("pdf-dropzone")?.classList.toggle("is-disabled", running);
 }
 
 async function runReviewStream() {
@@ -1162,12 +1306,13 @@ async function runReviewStream() {
   }
 
   state.isRunning = true;
-  const runBtn = document.getElementById("run-review-btn");
-  runBtn.disabled = true;
+  setControlsRunning(true);
   document.getElementById("empty-guide").classList.add("hidden");
-  document.getElementById("skeleton-slot").innerHTML = `
+  const skeletonSlot = document.getElementById("skeleton-slot");
+  skeletonSlot.innerHTML = `
     <div class="skel-grid"><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div></div>
   `;
+  document.getElementById("stepper-slot").scrollIntoView({ behavior: "smooth", block: "nearest" });
 
   try {
     const response = await fetch("/api/review/stream", {
@@ -1225,7 +1370,10 @@ async function runReviewStream() {
         state.practiceNotes = {};
         state.placeholderValues = {};
         state.selectedQ = 1;
+        state.exportDoc = "report";
+        state.exportMode = "formatted";
         renderDashboard();
+        document.getElementById("results-dashboard")?.scrollIntoView({ behavior: "smooth", block: "start" });
         showToast(`HireLens AI review complete in ${Number(state.elapsed).toFixed(1)}s!`);
       } else if (eventName === "error") {
         receivedTerminalEvent = true;
@@ -1280,11 +1428,31 @@ async function runReviewStream() {
     alertArea.innerHTML = `<div class="alert alert-error"><strong>Request failed</strong> — ${escapeHtml(err.message)}</div>`;
   } finally {
     state.isRunning = false;
-    runBtn.disabled = false;
+    setControlsRunning(false);
     if (!state.reviewResult) {
       document.getElementById("empty-guide").classList.remove("hidden");
     }
   }
+}
+
+function setSidebarOpen(open) {
+  const sidebar = document.getElementById("sidebar");
+  const openBtn = document.getElementById("open-sidebar-btn");
+  const backdrop = document.getElementById("sidebar-backdrop");
+  sidebar.classList.toggle("collapsed", !open);
+  openBtn.classList.toggle("hidden", open);
+  if (backdrop) {
+    backdrop.classList.toggle("hidden", !open || window.innerWidth > 960);
+  }
+}
+
+function hasUnsavedWork() {
+  if (state.isRunning) return true;
+  const hasNotes = Object.values(state.practiceNotes || {}).some((v) => String(v || "").trim().length > 0);
+  const hasPlaceholders = Object.values(state.placeholderValues || {}).some((map) =>
+    Object.values(map || {}).some((v) => String(v || "").trim().length > 0)
+  );
+  return Boolean(state.reviewResult && (hasNotes || hasPlaceholders));
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1301,16 +1469,12 @@ document.addEventListener("DOMContentLoaded", () => {
     keyInput.type = keyInput.type === "password" ? "text" : "password";
   });
 
-  const sidebar = document.getElementById("sidebar");
-  const openBtn = document.getElementById("open-sidebar-btn");
-  document.getElementById("close-sidebar-btn").addEventListener("click", () => {
-    sidebar.classList.add("collapsed");
-    openBtn.classList.remove("hidden");
-  });
-  openBtn.addEventListener("click", () => {
-    sidebar.classList.remove("collapsed");
-    openBtn.classList.add("hidden");
-  });
+  document.getElementById("close-sidebar-btn").addEventListener("click", () => setSidebarOpen(false));
+  document.getElementById("open-sidebar-btn").addEventListener("click", () => setSidebarOpen(true));
+  document.getElementById("sidebar-backdrop")?.addEventListener("click", () => setSidebarOpen(false));
+  if (window.innerWidth <= 960) {
+    setSidebarOpen(false);
+  }
 
   document.querySelectorAll("[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => switchInputMode(btn.dataset.mode));
@@ -1327,13 +1491,27 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   dropzone.addEventListener("dragover", (e) => {
     e.preventDefault();
-    dropzone.classList.add("dragover");
+    if (!state.isRunning) dropzone.classList.add("dragover");
   });
   dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
   dropzone.addEventListener("drop", (e) => {
     e.preventDefault();
     dropzone.classList.remove("dragover");
-    if (e.dataTransfer?.files?.[0]) handlePdfUpload(e.dataTransfer.files[0]);
+    if (!state.isRunning && e.dataTransfer?.files?.[0]) handlePdfUpload(e.dataTransfer.files[0]);
+  });
+
+  document.getElementById("resume-text-input").addEventListener("input", updateResumeCharCounter);
+  document.getElementById("drive-url-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleFetchDrive();
+    }
+  });
+  document.getElementById("jd-url-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleFetchJd();
+    }
   });
 
   document.getElementById("fetch-drive-btn").addEventListener("click", handleFetchDrive);
@@ -1344,6 +1522,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const modalBackdrop = document.getElementById("doc-modal-backdrop");
   document.getElementById("close-doc-modal-btn").addEventListener("click", closeDocModal);
+  document.getElementById("modal-copy-btn").addEventListener("click", copyActiveDoc);
   document.getElementById("modal-print-btn").addEventListener("click", printActiveDoc);
   modalBackdrop.addEventListener("click", (e) => {
     if (e.target === modalBackdrop) closeDocModal();
@@ -1351,6 +1530,13 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeDocModal();
   });
+  window.addEventListener("beforeunload", (e) => {
+    if (hasUnsavedWork()) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
+  updateResumeCharCounter();
   loadHealth();
 });

@@ -86,6 +86,19 @@ html, body {
   gap: 0.75rem;
 }
 
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.42);
+  z-index: 35;
+}
+
+@media (min-width: 961px) {
+  .sidebar-backdrop {
+    display: none !important;
+  }
+}
+
 .sidebar.collapsed {
   display: none;
 }
@@ -296,9 +309,17 @@ html, body {
   }
   .sidebar {
     position: fixed;
+    top: 0;
+    left: 0;
     z-index: 40;
     height: 100vh;
+    overflow-y: auto;
     box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  }
+  .input-card {
+    height: auto;
+    min-height: 340px;
+    overflow-y: visible;
   }
 }
 
@@ -324,11 +345,13 @@ html, body {
 
 .segmented-bar {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
   background: var(--surface-alt);
   padding: 4px;
   border-radius: 10px;
   border: 1px solid var(--border);
+  max-width: 100%;
   width: fit-content;
 }
 
@@ -385,7 +408,7 @@ html, body {
 }
 
 .resume-area {
-  height: 295px;
+  height: 270px;
 }
 
 .jd-area {
@@ -418,6 +441,42 @@ html, body {
 .dropzone:hover, .dropzone.dragover {
   border-color: var(--primary);
   background: var(--primary-soft);
+}
+
+.dropzone.is-disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.char-counter {
+  margin-top: auto;
+  padding-top: 0.2rem;
+  font-size: 0.77rem;
+  color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.char-counter.warn {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.pdf-ready-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+
+.bullet-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
 }
 
 .drop-title {
@@ -1157,17 +1216,32 @@ html, body {
 
 .doc-modal-header {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.75rem;
+  flex-direction: column;
+  gap: 0.6rem;
   padding: 0.85rem 1.15rem;
   background: var(--surface-alt);
   border-bottom: 1px solid var(--border);
 }
 
+.doc-modal-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.doc-modal-subbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
 .doc-modal-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 

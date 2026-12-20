@@ -8,10 +8,11 @@
     rel="icon"
     href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔍</text></svg>"
   />
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="/styles.css?v=6" />
 </head>
 <body>
   <div class="app-shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
     <!-- Collapsible Sidebar -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
@@ -41,7 +42,7 @@
           />
           <button type="button" class="eye-btn" id="toggle-key-vis" title="Show/Hide key" aria-label="Toggle API key visibility">👁</button>
         </div>
-        <div class="quota-box" id="quota-box">Checking server status...</div>
+        <div class="quota-box" id="quota-box" aria-live="polite">Checking server status...</div>
       </section>
 
       <hr class="side-divider" />
@@ -129,6 +130,7 @@
               placeholder="Paste candidate resume text here..."
             ></textarea>
           </div>
+          <div class="char-counter" id="resume-char-count">0 / 12,000 chars</div>
         </div>
 
         <!-- Right Card: Target Role & GitHub -->
@@ -174,7 +176,7 @@
       </section>
 
       <!-- Notices / Errors / Stepper / Skeleton -->
-      <div id="run-alert-area"></div>
+      <div id="run-alert-area" aria-live="polite"></div>
       <div id="stepper-slot"></div>
       <div id="skeleton-slot"></div>
 
@@ -222,10 +224,17 @@
   <div id="doc-modal-backdrop" class="doc-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="doc-modal-title">
     <div class="doc-modal">
       <div class="doc-modal-header">
-        <strong id="doc-modal-title">Document Preview</strong>
-        <div class="doc-modal-actions">
-          <button type="button" class="btn btn-secondary btn-compact" id="modal-print-btn">🖨️ Print / PDF</button>
+        <div class="doc-modal-title-row">
+          <strong id="doc-modal-title">Document Preview</strong>
           <button type="button" class="icon-btn" id="close-doc-modal-btn" title="Close preview" aria-label="Close full screen preview">✕</button>
+        </div>
+        <div class="doc-modal-subbar">
+          <div id="doc-modal-doc-slot"></div>
+          <div class="doc-modal-actions">
+            <div id="doc-modal-mode-slot"></div>
+            <button type="button" class="btn btn-secondary btn-compact" id="modal-copy-btn" title="Copy current document">📋 Copy</button>
+            <button type="button" class="btn btn-secondary btn-compact" id="modal-print-btn" title="Print or Save as PDF">🖨️ Print / PDF</button>
+          </div>
         </div>
       </div>
       <div class="doc-modal-body" id="doc-modal-body"></div>
@@ -234,6 +243,6 @@
 
   <div id="print-root" class="print-only" aria-hidden="true"></div>
   <div class="toast hidden" id="toast"></div>
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=6"></script>
 </body>
 </html>
