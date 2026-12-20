@@ -68,6 +68,7 @@ const state = {
   exportDoc: "report",
   exportMode: "formatted",
   autoFilledGithub: "",
+  inputsCollapsed: false,
   isRunning: false,
   hostRunsUsed: 0,
 };
@@ -589,6 +590,14 @@ function renderScorecardTab() {
   });
 }
 
+function setQuestionPillLabel(btn, qNum) {
+  const hasNote = Boolean((state.practiceNotes[qNum] || "").trim());
+  btn.classList.toggle("has-note", hasNote);
+  btn.innerHTML = hasNote
+    ? `Q${qNum} <span class="q-done-dot" aria-label="answered">✓</span>`
+    : `Q${qNum}`;
+}
+
 function renderManagerTab() {
   const panel = document.getElementById("tab-manager");
   const critique = state.reviewResult?.critique;
@@ -609,10 +618,14 @@ function renderManagerTab() {
   if (questions.length > 0) {
     if (state.selectedQ > questions.length) state.selectedQ = 1;
     const pills = questions
-      .map(
-        (_, i) =>
-          `<button type="button" class="seg-btn ${state.selectedQ === i + 1 ? "active" : ""}" data-q-idx="${i + 1}">Q${i + 1}</button>`
-      )
+      .map((_, i) => {
+        const qNum = i + 1;
+        const hasNote = Boolean((state.practiceNotes[qNum] || "").trim());
+        const activeCls = state.selectedQ === qNum ? "active" : "";
+        const noteCls = hasNote ? "has-note" : "";
+        const mark = hasNote ? ` <span class="q-done-dot" aria-label="answered">✓</span>` : "";
+        return `<button type="button" class="seg-btn ${activeCls} ${noteCls}" data-q-idx="${qNum}">Q${qNum}${mark}</button>`;
+      })
       .join("");
     const qText = questions[state.selectedQ - 1];
     const currentNote = state.practiceNotes[state.selectedQ] || "";
@@ -647,6 +660,8 @@ function renderManagerTab() {
   if (noteInput) {
     noteInput.addEventListener("input", () => {
       state.practiceNotes[state.selectedQ] = noteInput.value;
+      const activePill = panel.querySelector(`[data-q-idx="${state.selectedQ}"]`);
+      if (activePill) setQuestionPillLabel(activePill, state.selectedQ);
     });
   }
 }
@@ -760,6 +775,22 @@ function renderRewriterTab() {
   });
 }
 
+function buildGithubUrl(username, repoEntry = "") {
+  const cleanUser = String(username || "").trim().replace(/^@/, "");
+  const segRe = /^[A-Za-z0-9._-]+$/;
+  if (!repoEntry) {
+    return /^[A-Za-z0-9-]+$/.test(cleanUser)
+      ? `https://github.com/${encodeURIComponent(cleanUser)}`
+      : null;
+  }
+  const raw = String(repoEntry).trim().replace(/^\/+|\/+$/g, "");
+  if (!raw) return null;
+  const parts = raw.includes("/") ? raw.split("/") : [cleanUser, raw];
+  if (parts.length < 2 || !parts[0] || !parts[1]) return null;
+  if (!segRe.test(parts[0]) || !segRe.test(parts[1])) return null;
+  return `https://github.com/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}`;
+}
+
 function renderGithubTab() {
   const panel = document.getElementById("tab-github");
   const gh = state.reviewResult?.github_report;
@@ -768,8 +799,20 @@ function renderGithubTab() {
     return;
   }
 
+  const profileUrl = buildGithubUrl(gh.username);
+  const profileHtml = profileUrl
+    ? `<a class="gh-profile-link" href="${profileUrl}" target="_blank" rel="noopener noreferrer"><code>${escapeHtml(gh.username)}</code> ↗</a>`
+    : `<code>${escapeHtml(gh.username)}</code>`;
+
   const reposHtml = (gh.analyzed_repos || []).length
-    ? (gh.analyzed_repos || []).map((r) => `<span class="repo-chip">${escapeHtml(r)}</span>`).join("")
+    ? (gh.analyzed_repos || [])
+        .map((r) => {
+          const url = buildGithubUrl(gh.username, r);
+          return url
+            ? `<a class="repo-chip" href="${url}" target="_blank" rel="noopener noreferrer">${escapeHtml(r)} ↗</a>`
+            : `<span class="repo-chip">${escapeHtml(r)}</span>`;
+        })
+        .join("")
     : `<span class="muted-caption">None</span>`;
 
   const renderList = (title, items, emptyMsg) => {
@@ -781,7 +824,7 @@ function renderGithubTab() {
 
   panel.innerHTML = `
     <div style="margin-bottom:0.8rem;">
-      <strong>Username:</strong> <code>${escapeHtml(gh.username)}</code>
+      <strong>Username:</strong> ${profileHtml}
       <div style="margin-top:0.4rem;">${reposHtml}</div>
     </div>
     <div class="three-col">
@@ -1164,11 +1207,21 @@ function renderExportTab() {
   document.getElementById("print-doc-btn").addEventListener("click", printActiveDoc);
 }
 
+function setInputsCollapsed(collapsed) {
+  state.inputsCollapsed = Boolean(collapsed);
+  document.getElementById("input-grid")?.classList.toggle("hidden", state.inputsCollapsed);
+  const toggleBtn = document.getElementById("toggle-inputs-btn");
+  if (toggleBtn) {
+    toggleBtn.textContent = state.inputsCollapsed ? "▼ Edit Inputs" : "▲ Hide Inputs";
+  }
+}
+
 function renderDashboard() {
   const dash = document.getElementById("results-dashboard");
   const guide = document.getElementById("empty-guide");
   const pill = document.getElementById("hero-status-pill");
   const resetBtn = document.getElementById("new-review-btn");
+  const toggleInputsBtn = document.getElementById("toggle-inputs-btn");
 
   if (!state.reviewResult) {
     dash.classList.add("hidden");
@@ -1176,6 +1229,8 @@ function renderDashboard() {
     pill.textContent = "Ready for Review";
     pill.classList.remove("ready");
     resetBtn.classList.add("hidden");
+    toggleInputsBtn?.classList.add("hidden");
+    setInputsCollapsed(false);
     return;
   }
 
@@ -1184,6 +1239,7 @@ function renderDashboard() {
   pill.textContent = "Review Ready";
   pill.classList.add("ready");
   resetBtn.classList.remove("hidden");
+  toggleInputsBtn?.classList.remove("hidden");
 
   const warnSlot = document.getElementById("partial-warning-slot");
   warnSlot.innerHTML = state.partialNotice
@@ -1273,6 +1329,7 @@ function resetReview() {
   state.placeholderValues = {};
   state.exportDoc = "report";
   state.exportMode = "formatted";
+  setInputsCollapsed(false);
   closeDocModal();
   document.getElementById("stepper-slot").innerHTML = "";
   document.getElementById("run-alert-area").innerHTML = "";
@@ -1300,6 +1357,7 @@ function handleLoadDemo() {
   state.driveExtraction = null;
   state.uploadExtraction = null;
   state.partialNotice = null;
+  setInputsCollapsed(false);
   updateResumeCharCounter();
 
   if (window.innerWidth <= 960) {
@@ -1563,6 +1621,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("fetch-jd-btn")?.addEventListener("click", handleFetchJd);
   document.getElementById("load-demo-btn")?.addEventListener("click", handleLoadDemo);
   document.getElementById("run-review-btn")?.addEventListener("click", runReviewStream);
+  document.getElementById("toggle-inputs-btn")?.addEventListener("click", () => {
+    setInputsCollapsed(!state.inputsCollapsed);
+  });
   document.getElementById("new-review-btn")?.addEventListener("click", resetReview);
 
   const modalBackdrop = document.getElementById("doc-modal-backdrop");

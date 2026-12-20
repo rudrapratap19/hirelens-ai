@@ -8,7 +8,7 @@
     rel="icon"
     href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔍</text></svg>"
   />
-  <link rel="stylesheet" href="/styles.css?v=7" />
+  <link rel="stylesheet" href="/styles.css?v=8" />
 </head>
 <body>
   <div class="app-shell">
@@ -84,7 +84,7 @@
       </header>
 
       <!-- Equal-Height Two-Column Input Workspace -->
-      <section class="input-grid">
+      <section class="input-grid" id="input-grid">
         <!-- Left Card: Candidate Resume -->
         <div class="input-card">
           <h2>1. Candidate Resume</h2>
@@ -170,6 +170,9 @@
         <button type="button" class="btn btn-primary btn-run" id="run-review-btn">
           🚀 Run HireLens Review
         </button>
+        <button type="button" class="btn btn-secondary hidden" id="toggle-inputs-btn">
+          ▲ Hide Inputs
+        </button>
         <button type="button" class="btn btn-secondary btn-reset hidden" id="new-review-btn">
           ↺ New Review
         </button>
@@ -243,6 +246,6 @@
 
   <div id="print-root" class="print-only" aria-hidden="true"></div>
   <div class="toast hidden" id="toast"></div>
-  <script src="/app.js?v=7"></script>
+  <script src="/app.js?v=8"></script>
 </body>
 </html>

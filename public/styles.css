@@ -552,6 +552,7 @@ html, body {
 
 .action-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.75rem;
   margin-bottom: 0.9rem;
 }
@@ -965,6 +966,19 @@ html, body {
   background: var(--bg);
 }
 
+.seg-btn.has-note {
+  color: #047857;
+}
+
+.seg-btn.active.has-note {
+  color: var(--primary);
+}
+
+.q-done-dot {
+  color: var(--success);
+  font-weight: 700;
+}
+
 .repo-chip {
   display: inline-block;
   padding: 0.2rem 0.6rem;
@@ -975,6 +989,23 @@ html, body {
   border: 1px solid var(--primary-border);
   font-size: 0.8rem;
   font-weight: 600;
+  text-decoration: none;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+a.repo-chip:hover {
+  background: #E0E7FF;
+  border-color: var(--primary);
+}
+
+.gh-profile-link {
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.gh-profile-link:hover {
+  text-decoration: underline;
 }
 
 .toast {
