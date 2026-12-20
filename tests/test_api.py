@@ -63,14 +63,21 @@ def test_static_frontend_and_health_and_demo() -> None:
     root_resp = client.get("/")
     assert root_resp.status_code == 200
     assert "HireLens AI" in root_resp.text
+    assert "styles.css?v=4" in root_resp.text
+    assert "app.js?v=4" in root_resp.text
+    assert "doc-modal-backdrop" in root_resp.text
 
     css_resp = client.get("/styles.css")
     assert css_resp.status_code == 200
     assert ".hero-box" in css_resp.text
+    assert ".doc-viewer" in css_resp.text
+    assert "@media print" in css_resp.text
 
     js_resp = client.get("/app.js")
     assert js_resp.status_code == 200
     assert "/api/review/stream" in js_resp.text
+    assert "renderSafeMarkdown" in js_resp.text
+    assert "data-export-doc" in js_resp.text
 
     health_resp = client.get("/api/health")
     assert health_resp.status_code == 200

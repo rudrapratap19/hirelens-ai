@@ -931,3 +931,273 @@ html, body {
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
   z-index: 60;
 }
+
+/* Report & Deliverable Viewer (Tab 5) */
+.export-downloads-row {
+  display: flex;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+}
+
+.viewer-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-bottom: 0.75rem;
+}
+
+.viewer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.btn-compact {
+  padding: 0.36rem 0.72rem;
+  font-size: 0.8rem;
+}
+
+.doc-viewer-shell {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  height: 410px;
+  overflow-y: auto;
+  padding: 1rem 1.2rem;
+}
+
+.doc-viewer {
+  color: var(--text);
+  font-size: 0.9rem;
+  line-height: 1.62;
+}
+
+.doc-viewer > *:first-child {
+  margin-top: 0;
+}
+
+.doc-viewer .md-h1 {
+  font-size: 1.32rem;
+  font-weight: 700;
+  margin: 0.4rem 0 0.75rem 0;
+  padding-bottom: 0.4rem;
+  border-bottom: 2px solid var(--border);
+  color: var(--text);
+}
+
+.doc-viewer .md-h2 {
+  font-size: 1.08rem;
+  font-weight: 700;
+  margin: 1.15rem 0 0.5rem 0;
+  color: #1E293B;
+}
+
+.doc-viewer .md-h3,
+.doc-viewer .md-h4 {
+  font-size: 0.96rem;
+  font-weight: 700;
+  margin: 0.9rem 0 0.35rem 0;
+  color: #334155;
+}
+
+.doc-viewer .md-p {
+  margin: 0.45rem 0;
+  color: #334155;
+}
+
+.doc-viewer .md-list {
+  margin: 0.4rem 0 0.75rem 1.25rem;
+  padding: 0;
+}
+
+.doc-viewer .md-list li {
+  margin-bottom: 0.32rem;
+  color: #334155;
+}
+
+.doc-viewer .md-li-nested {
+  margin-left: 1.15rem;
+  list-style-type: circle;
+}
+
+.doc-viewer .md-quote {
+  margin: 0.65rem 0;
+  padding: 0.55rem 0.85rem;
+  border-left: 3px solid var(--primary);
+  background: var(--primary-soft);
+  border-radius: 0 8px 8px 0;
+  color: #1E293B;
+  font-size: 0.87rem;
+}
+
+.doc-viewer .md-hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1rem 0;
+}
+
+.doc-viewer code {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0.08rem 0.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82em;
+  color: #3730A3;
+}
+
+.doc-viewer .md-pre {
+  background: #0F172A;
+  color: #E2E8F0;
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  overflow-x: auto;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  margin: 0.6rem 0;
+}
+
+.doc-viewer .md-pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+}
+
+.doc-viewer a {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 0.65rem 0 0.85rem 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.md-table th {
+  background: var(--surface-alt);
+  color: var(--text);
+  font-weight: 700;
+  text-align: left;
+  padding: 0.55rem 0.7rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-table td {
+  padding: 0.5rem 0.7rem;
+  border-bottom: 1px solid var(--border);
+  color: #334155;
+  vertical-align: top;
+}
+
+.md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.md-table tbody tr:nth-child(even) {
+  background: #F8FAFC;
+}
+
+.raw-viewer,
+.json-viewer {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.52;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #1E293B;
+}
+
+.json-viewer {
+  background: #0F172A;
+  color: #E2E8F0;
+  padding: 0.9rem 1rem;
+  border-radius: 10px;
+}
+
+/* Full-Screen Document Modal */
+.doc-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  z-index: 80;
+}
+
+.doc-modal {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  width: min(980px, 100%);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 56px rgba(15, 23, 42, 0.28);
+  overflow: hidden;
+}
+
+.doc-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.85rem 1.15rem;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+}
+
+.doc-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.doc-modal-body {
+  padding: 1.25rem 1.5rem;
+  overflow-y: auto;
+  background: var(--surface);
+}
+
+.print-only {
+  display: none;
+}
+
+@media print {
+  .app-shell,
+  .doc-modal-backdrop,
+  .toast {
+    display: none !important;
+  }
+
+  body {
+    background: #FFFFFF !important;
+  }
+
+  #print-root.print-only {
+    display: block !important;
+    padding: 0.25in;
+  }
+
+  .doc-viewer-print .md-table-wrap {
+    overflow: visible;
+  }
+}

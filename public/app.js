@@ -65,6 +65,8 @@ const state = {
   practiceNotes: {},
   placeholderValues: {},
   activeTab: "scorecard",
+  exportDoc: "report",
+  exportMode: "formatted",
   isRunning: false,
   hostRunsUsed: 0,
 };
@@ -707,27 +709,287 @@ function buildCustomizedNotesMarkdown() {
   return lines.join("\n").trim() + "\n";
 }
 
+function formatInlineMarkdown(rawText) {
+  let escaped = escapeHtml(rawText);
+  const tokens = [];
+  const stash = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000TOK${idx}\u0000`;
+  };
+
+  escaped = escaped.replace(/`([^`\n]+?)`/g, (_m, code) => stash(`<code>${code}</code>`));
+  escaped = escaped.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_m, label, url) => stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+  );
+
+  escaped = escaped.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+  escaped = escaped.replace(/(^|[\s(>])_([^_\n]+?)_(?=[\s).,!?:;<]|$)/g, "$1<em>$2</em>");
+  escaped = escaped.replace(/(^|[\s(>])\*([^*\n]+?)\*(?=[\s).,!?:;<]|$)/g, "$1<em>$2</em>");
+
+  return escaped.replace(/\u0000TOK(\d+)\u0000/g, (_m, idx) => tokens[Number(idx)] || "");
+}
+
+function splitMarkdownTableRow(line) {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((cell) => cell.trim());
+}
+
+function renderSafeMarkdown(markdown) {
+  const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith("```")) {
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      out.push(`<pre class="md-pre"><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    if (/^---+$/.test(trimmed) || /^\*\*\*+$/.test(trimmed)) {
+      out.push(`<hr class="md-hr" />`);
+      i += 1;
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
+    if (headingMatch) {
+      const lvl = Math.min(4, headingMatch[1].length);
+      out.push(`<h${lvl} class="md-h${lvl}">${formatInlineMarkdown(headingMatch[2])}</h${lvl}>`);
+      i += 1;
+      continue;
+    }
+
+    if (/^>\s?/.test(trimmed)) {
+      const quoteLines = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        quoteLines.push(formatInlineMarkdown(lines[i].trim().replace(/^>\s?/, "")));
+        i += 1;
+      }
+      out.push(`<blockquote class="md-quote">${quoteLines.join("<br />")}</blockquote>`);
+      continue;
+    }
+
+    if (
+      trimmed.startsWith("|") &&
+      i + 1 < lines.length &&
+      /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*(:?-{2,}:?\s*)?\|?\s*$/.test(lines[i + 1])
+    ) {
+      const headers = splitMarkdownTableRow(line);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim().includes("|") && !lines[i].trim().startsWith("```")) {
+        bodyRows.push(splitMarkdownTableRow(lines[i]));
+        i += 1;
+      }
+      const headHtml = `<thead><tr>${headers.map((h) => `<th>${formatInlineMarkdown(h)}</th>`).join("")}</tr></thead>`;
+      const bodyHtml = bodyRows.length
+        ? `<tbody>${bodyRows
+            .map((row) => {
+              const cells = headers.map((_h, idx) => `<td>${formatInlineMarkdown(row[idx] ?? "")}</td>`).join("");
+              return `<tr>${cells}</tr>`;
+            })
+            .join("")}</tbody>`
+        : "";
+      out.push(`<div class="md-table-wrap"><table class="md-table">${headHtml}${bodyHtml}</table></div>`);
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        const m = lines[i].match(/^(\s*)[-*]\s+(.*)$/);
+        const nestedCls = m[1].length >= 2 ? ' class="md-li-nested"' : "";
+        items.push(`<li${nestedCls}>${formatInlineMarkdown(m[2])}</li>`);
+        i += 1;
+      }
+      out.push(`<ul class="md-list">${items.join("")}</ul>`);
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const m = lines[i].match(/^\s*\d+\.\s+(.*)$/);
+        items.push(`<li>${formatInlineMarkdown(m[1])}</li>`);
+        i += 1;
+      }
+      out.push(`<ol class="md-list">${items.join("")}</ol>`);
+      continue;
+    }
+
+    const paraLines = [];
+    while (i < lines.length) {
+      const cur = lines[i];
+      const curTrim = cur.trim();
+      if (
+        !curTrim ||
+        curTrim.startsWith("```") ||
+        /^---+$/.test(curTrim) ||
+        /^(#{1,4})\s+/.test(curTrim) ||
+        /^>\s?/.test(curTrim) ||
+        /^\s*[-*]\s+/.test(cur) ||
+        /^\s*\d+\.\s+/.test(cur) ||
+        (curTrim.startsWith("|") &&
+          i + 1 < lines.length &&
+          /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*(:?-{2,}:?\s*)?\|?\s*$/.test(lines[i + 1]))
+      ) {
+        break;
+      }
+      paraLines.push(formatInlineMarkdown(curTrim));
+      i += 1;
+    }
+    if (paraLines.length) {
+      out.push(`<p class="md-p">${paraLines.join("<br />")}</p>`);
+    }
+  }
+
+  return out.join("");
+}
+
+function getExportDeliverables() {
+  const finalMd = state.reviewResult?.final_markdown || "_Report markdown unavailable._";
+  const notesMd = buildCustomizedNotesMarkdown();
+  const jsonStr = JSON.stringify(state.reviewResult || {}, null, 2);
+  return {
+    report: { title: "HireLens AI — Full Candidate Evaluation Report", content: finalMd, kind: "markdown", filename: "hirelens_review.md", mime: "text/markdown" },
+    notes: { title: "HireLens AI — My Bullets & Interview Prep", content: notesMd, kind: "markdown", filename: "hirelens_customized_notes.md", mime: "text/markdown" },
+    json: { title: "HireLens AI — Structured Review Data (.json)", content: jsonStr, kind: "json", filename: "hirelens_review.json", mime: "application/json" },
+  };
+}
+
+function buildActiveDocHtml(doc) {
+  if (doc.kind === "json") {
+    return `<pre class="json-viewer">${escapeHtml(doc.content)}</pre>`;
+  }
+  if (state.exportMode === "raw") {
+    return `<pre class="raw-viewer">${escapeHtml(doc.content)}</pre>`;
+  }
+  return `<article class="doc-viewer">${renderSafeMarkdown(doc.content)}</article>`;
+}
+
+function openDocModal() {
+  const docs = getExportDeliverables();
+  const doc = docs[state.exportDoc] || docs.report;
+  const backdrop = document.getElementById("doc-modal-backdrop");
+  document.getElementById("doc-modal-title").textContent = doc.title;
+  document.getElementById("doc-modal-body").innerHTML = buildActiveDocHtml(doc);
+  backdrop.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+}
+
+function closeDocModal() {
+  const backdrop = document.getElementById("doc-modal-backdrop");
+  if (!backdrop.classList.contains("hidden")) {
+    backdrop.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+}
+
+function printActiveDoc() {
+  const docs = getExportDeliverables();
+  const doc = docs[state.exportDoc] || docs.report;
+  const printRoot = document.getElementById("print-root");
+  const bodyHtml =
+    doc.kind === "json"
+      ? `<pre class="json-viewer">${escapeHtml(doc.content)}</pre>`
+      : `<article class="doc-viewer doc-viewer-print">${renderSafeMarkdown(doc.content)}</article>`;
+  printRoot.innerHTML = bodyHtml;
+  window.print();
+}
+
 function renderExportTab() {
   const panel = document.getElementById("tab-export");
-  const finalMd = state.reviewResult?.final_markdown || "_Report markdown unavailable._";
+  const docs = getExportDeliverables();
+  const activeKey = docs[state.exportDoc] ? state.exportDoc : "report";
+  const activeDoc = docs[activeKey];
+  const isJson = activeDoc.kind === "json";
+
   panel.innerHTML = `
-    <div style="display:flex;gap:0.7rem;flex-wrap:wrap;margin-bottom:0.85rem;">
+    <div class="export-downloads-row">
       <button type="button" class="btn btn-secondary" id="dl-md-btn">⬇️ Report (.md)</button>
       <button type="button" class="btn btn-secondary" id="dl-json-btn">⬇️ Structured Data (.json)</button>
       <button type="button" class="btn btn-secondary" id="dl-notes-btn">⬇️ My Bullets &amp; Prep (.md)</button>
     </div>
-    <div class="preview-box" style="height:330px;">${escapeHtml(finalMd)}</div>
+
+    <div class="viewer-toolbar">
+      <div class="segmented-bar" role="tablist" aria-label="Deliverable preview selector">
+        <button type="button" class="seg-btn ${activeKey === "report" ? "active" : ""}" data-export-doc="report">📄 Full Report</button>
+        <button type="button" class="seg-btn ${activeKey === "notes" ? "active" : ""}" data-export-doc="notes">📝 My Bullets &amp; Prep</button>
+        <button type="button" class="seg-btn ${activeKey === "json" ? "active" : ""}" data-export-doc="json">🧾 Structured JSON</button>
+      </div>
+
+      <div class="viewer-actions">
+        ${
+          isJson
+            ? ""
+            : `<div class="segmented-bar" role="group" aria-label="View mode">
+                 <button type="button" class="seg-btn ${state.exportMode === "formatted" ? "active" : ""}" data-export-mode="formatted">Formatted</button>
+                 <button type="button" class="seg-btn ${state.exportMode === "raw" ? "active" : ""}" data-export-mode="raw">Raw</button>
+               </div>`
+        }
+        <button type="button" class="btn btn-secondary btn-compact" id="copy-doc-btn" title="Copy current document">📋 Copy</button>
+        <button type="button" class="btn btn-secondary btn-compact" id="expand-doc-btn" title="Read in full screen">⛶ Expand</button>
+        <button type="button" class="btn btn-secondary btn-compact" id="print-doc-btn" title="Print or Save as PDF">🖨️ Print / PDF</button>
+      </div>
+    </div>
+
+    <div class="doc-viewer-shell" id="export-viewer-shell">
+      ${buildActiveDocHtml(activeDoc)}
+    </div>
   `;
 
   document.getElementById("dl-md-btn").addEventListener("click", () => {
-    downloadBlob("hirelens_review.md", finalMd, "text/markdown");
+    downloadBlob(docs.report.filename, docs.report.content, docs.report.mime);
   });
   document.getElementById("dl-json-btn").addEventListener("click", () => {
-    downloadBlob("hirelens_review.json", JSON.stringify(state.reviewResult, null, 2), "application/json");
+    downloadBlob(docs.json.filename, docs.json.content, docs.json.mime);
   });
   document.getElementById("dl-notes-btn").addEventListener("click", () => {
-    downloadBlob("hirelens_customized_notes.md", buildCustomizedNotesMarkdown(), "text/markdown");
+    downloadBlob(docs.notes.filename, docs.notes.content, docs.notes.mime);
   });
+
+  panel.querySelectorAll("[data-export-doc]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.exportDoc = btn.dataset.exportDoc;
+      renderExportTab();
+    });
+  });
+
+  panel.querySelectorAll("[data-export-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.exportMode = btn.dataset.exportMode;
+      renderExportTab();
+    });
+  });
+
+  document.getElementById("copy-doc-btn").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(activeDoc.content);
+      showToast("Copied to clipboard!");
+    } catch {
+      showToast("Clipboard copy blocked — please copy manually from Raw view.");
+    }
+  });
+
+  document.getElementById("expand-doc-btn").addEventListener("click", openDocModal);
+  document.getElementById("print-doc-btn").addEventListener("click", printActiveDoc);
 }
 
 function renderDashboard() {
@@ -811,6 +1073,9 @@ function switchTab(tabName) {
   ["scorecard", "manager", "rewriter", "github", "export"].forEach((name) => {
     document.getElementById(`tab-${name}`).classList.toggle("hidden", name !== tabName);
   });
+  if (tabName === "export" && state.reviewResult) {
+    renderExportTab();
+  }
 }
 
 function switchInputMode(mode) {
@@ -832,6 +1097,9 @@ function resetReview() {
   state.selectedQ = 1;
   state.practiceNotes = {};
   state.placeholderValues = {};
+  state.exportDoc = "report";
+  state.exportMode = "formatted";
+  closeDocModal();
   document.getElementById("stepper-slot").innerHTML = "";
   document.getElementById("run-alert-area").innerHTML = "";
   renderDashboard();
@@ -1073,6 +1341,16 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("load-demo-btn").addEventListener("click", handleLoadDemo);
   document.getElementById("run-review-btn").addEventListener("click", runReviewStream);
   document.getElementById("new-review-btn").addEventListener("click", resetReview);
+
+  const modalBackdrop = document.getElementById("doc-modal-backdrop");
+  document.getElementById("close-doc-modal-btn").addEventListener("click", closeDocModal);
+  document.getElementById("modal-print-btn").addEventListener("click", printActiveDoc);
+  modalBackdrop.addEventListener("click", (e) => {
+    if (e.target === modalBackdrop) closeDocModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDocModal();
+  });
 
   loadHealth();
 });

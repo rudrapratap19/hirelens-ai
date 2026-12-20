@@ -1010,5 +1010,17 @@ if result:
             mime="text/markdown",
             use_container_width=True,
         )
+        preview_choice = st.radio(
+            "Preview Deliverable",
+            ["📄 Full Report", "📝 My Bullets & Prep", "🧾 Structured JSON"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="export_preview_doc",
+        )
         with st.container(height=480, border=True):
-            st.markdown(final_md)
+            if preview_choice == "📝 My Bullets & Prep":
+                st.markdown(custom_md)
+            elif preview_choice == "🧾 Structured JSON":
+                st.code(json_str, language="json")
+            else:
+                st.markdown(final_md)

@@ -224,6 +224,12 @@ def test_streamlit_app_renders_loads_preset_and_runs_mocked_stream() -> None:
     assert at.session_state["review_result"]["match_report"].weighted_score_pct == 100.0
     assert len(at.tabs) == 5
 
+    export_radio = next(r for r in at.radio if r.label == "Preview Deliverable")
+    export_radio.set_value("📝 My Bullets & Prep").run()
+    assert not at.exception
+    export_radio.set_value("🧾 Structured JSON").run()
+    assert not at.exception
+
 
 def test_build_customized_notes_markdown() -> None:
     """Export helper formats user-edited XYZ bullets and practice interview answers."""
